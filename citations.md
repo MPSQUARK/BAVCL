@@ -76,6 +76,20 @@
 
 <p class="ref" id="15">[15] Vigna S., 2017, <span class="journal">Journal of Computational and Applied Mathematics</span>, <span class="volume">315</span>, 175, doi:10.1016/j.cam.2016.11.006 (preprint arXiv:1404.0390)</p>
 
+<p class="ref" id="16">[16] Bailey D. H., 1990, <span class="journal">The Journal of Supercomputing</span>, <span class="volume">4</span>, 23, doi:10.1007/BF00162341</p>
+
+<p class="ref" id="17">[17] Bluestein L. I., 1970, <span class="journal">IEEE Transactions on Audio and Electroacoustics</span>, <span class="volume">18</span>, 451, doi:10.1109/TAU.1970.1162132</p>
+
+<p class="ref" id="18">[18] Cooley J. W., Tukey J. W., 1965, <span class="journal">Mathematics of Computation</span>, <span class="volume">19</span>, 297, doi:10.1090/S0025-5718-1965-0178586-1</p>
+
+<p class="ref" id="19">[19] Cooley J. W., Lewis P. A. W., Welch P. D., 1970, <span class="journal">Journal of Sound and Vibration</span>, <span class="volume">12</span>, 315, doi:10.1016/0022-460X(70)90075-1</p>
+
+<p class="ref" id="20">[20] Govindaraju N. K., Lloyd B., Dotsenko Y., Smith B., Manferdelli J., 2008, in <span class="journal">Proceedings of the 2008 ACM/IEEE Conference on Supercomputing (SC '08)</span>, IEEE Press, Article 2, doi:10.1109/SC.2008.5213922</p>
+
+<p class="ref" id="21">[21] Swarztrauber P. N., 1984, <span class="journal">Parallel Computing</span>, <span class="volume">1</span>, 45, doi:10.1016/S0167-8191(84)90413-7</p>
+
+<p class="ref" id="22">[22] Volkov V., Kazian B., 2008, Fitting FFT onto the G80 Architecture, UC Berkeley CS258 Technical Report</p>
+
 </div>
 
 </div>

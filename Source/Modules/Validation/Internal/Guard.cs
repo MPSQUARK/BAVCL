@@ -207,4 +207,30 @@ internal static class Guard
 			throw new InvalidOperationException(
 				$"Cannot release GPU buffer {id} while it is still live.");
 	}
+
+	internal static void FftInput<T>(VectorBase<T> input) where T : unmanaged
+	{
+		ArgumentNullException.ThrowIfNull(input);
+		ArgumentIsPositive(input.Length, nameof(input));
+		if (input.Is2D() && !input.IsRectangular())
+			throw new ArgumentException("A 2D FFT requires rectangular row-major storage.", nameof(input));
+	}
+
+	internal static void FftRectangular<T>(VectorBase<T> vector) where T : unmanaged
+	{
+		if (!vector.IsRectangular())
+			throw new ArgumentException("FFT results must use rectangular row-major storage.", nameof(vector));
+	}
+
+	internal static void MatchingFftShape(int leftLength, int leftColumns, int rightLength, int rightColumns)
+	{
+		if (leftLength != rightLength || leftColumns != rightColumns)
+			throw new ArgumentException("Source and destination must have the same length and shape.");
+	}
+
+	internal static void MatchingFftLength(int actual, int expected, [CallerArgumentExpression(nameof(actual))] string? name = null)
+	{
+		if (actual != expected)
+			throw new ArgumentException("Buffer length does not match the FFT plan.", name);
+	}
 }
