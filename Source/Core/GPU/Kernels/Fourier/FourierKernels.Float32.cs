@@ -10,7 +10,6 @@ namespace BAVCL;
 public partial class GPU
 {
 	private const float Fft32TwoPi = 6.2831853071795864769f;
-	private const float Fft32Pi = 3.1415926535897932385f;
 	private const float Fft32Cos2Pi3 = -0.5f;
 	private const float Fft32Sin2Pi3 = 0.86602540378443864676f;
 	private const float Fft32Cos2Pi5 = 0.30901699437494742410f;
@@ -28,28 +27,36 @@ public partial class GPU
 		fftRealFloatToSplit = (_, _, _, _, _) =>
 			throw new KernelNotCompiledException(nameof(fftRealFloatToSplit), KernelDomain.Fourier);
 
+	public Action<AcceleratorStream, Index1D, ArrayView<float>, ArrayView<float>, ArrayView<float>>
+		fftRealFloatPackEven = (_, _, _, _, _) =>
+			throw new KernelNotCompiledException(nameof(fftRealFloatPackEven), KernelDomain.Fourier);
+
+	public Action<AcceleratorStream, Index1D, ArrayView<float>, ArrayView<float>, ArrayView<float>, ArrayView<float>, int>
+		fftRealUnpackHermitian = (_, _, _, _, _, _, _) =>
+			throw new KernelNotCompiledException(nameof(fftRealUnpackHermitian), KernelDomain.Fourier);
+
 	public Action<AcceleratorStream, KernelConfig, ArrayView<float>, ArrayView<float>, ArrayView<float>, ArrayView<float>, int, int, SpecializedValue<int>>
 		fftFloat32SharedPow2 = (_, _, _, _, _, _, _, _, _) =>
 			throw new KernelNotCompiledException(nameof(fftFloat32SharedPow2), KernelDomain.Fourier);
 
-	public Action<AcceleratorStream, Index2D, ArrayView<float>, ArrayView<float>, ArrayView<float>, ArrayView<float>, int, int, SpecializedValue<int>>
-		fftFloat32Radix2 = (_, _, _, _, _, _, _, _, _) =>
+	public Action<AcceleratorStream, Index2D, ArrayView<float>, ArrayView<float>, ArrayView<float>, ArrayView<float>, int, int, ulong, int, float, SpecializedValue<int>>
+		fftFloat32Radix2 = (_, _, _, _, _, _, _, _, _, _, _, _) =>
 			throw new KernelNotCompiledException(nameof(fftFloat32Radix2), KernelDomain.Fourier);
 
-	public Action<AcceleratorStream, Index2D, ArrayView<float>, ArrayView<float>, ArrayView<float>, ArrayView<float>, int, int, SpecializedValue<int>>
-		fftFloat32Radix4 = (_, _, _, _, _, _, _, _, _) =>
+	public Action<AcceleratorStream, Index2D, ArrayView<float>, ArrayView<float>, ArrayView<float>, ArrayView<float>, int, int, ulong, int, float, SpecializedValue<int>>
+		fftFloat32Radix4 = (_, _, _, _, _, _, _, _, _, _, _, _) =>
 			throw new KernelNotCompiledException(nameof(fftFloat32Radix4), KernelDomain.Fourier);
 
-	public Action<AcceleratorStream, Index2D, ArrayView<float>, ArrayView<float>, ArrayView<float>, ArrayView<float>, int, int, SpecializedValue<int>>
-		fftFloat32Radix3 = (_, _, _, _, _, _, _, _, _) =>
+	public Action<AcceleratorStream, Index2D, ArrayView<float>, ArrayView<float>, ArrayView<float>, ArrayView<float>, int, int, ulong, int, float, SpecializedValue<int>>
+		fftFloat32Radix3 = (_, _, _, _, _, _, _, _, _, _, _, _) =>
 			throw new KernelNotCompiledException(nameof(fftFloat32Radix3), KernelDomain.Fourier);
 
-	public Action<AcceleratorStream, Index2D, ArrayView<float>, ArrayView<float>, ArrayView<float>, ArrayView<float>, int, int, SpecializedValue<int>>
-		fftFloat32Radix5 = (_, _, _, _, _, _, _, _, _) =>
+	public Action<AcceleratorStream, Index2D, ArrayView<float>, ArrayView<float>, ArrayView<float>, ArrayView<float>, int, int, ulong, int, float, SpecializedValue<int>>
+		fftFloat32Radix5 = (_, _, _, _, _, _, _, _, _, _, _, _) =>
 			throw new KernelNotCompiledException(nameof(fftFloat32Radix5), KernelDomain.Fourier);
 
-	public Action<AcceleratorStream, Index2D, ArrayView<float>, ArrayView<float>, ArrayView<float>, ArrayView<float>, int, int, SpecializedValue<int>>
-		fftFloat32Radix7 = (_, _, _, _, _, _, _, _, _) =>
+	public Action<AcceleratorStream, Index2D, ArrayView<float>, ArrayView<float>, ArrayView<float>, ArrayView<float>, int, int, ulong, int, float, SpecializedValue<int>>
+		fftFloat32Radix7 = (_, _, _, _, _, _, _, _, _, _, _, _) =>
 			throw new KernelNotCompiledException(nameof(fftFloat32Radix7), KernelDomain.Fourier);
 
 	public Action<AcceleratorStream, Index1D, ArrayView<float>, ArrayView<float>, int, int, SpecializedValue<int>>
@@ -59,10 +66,6 @@ public partial class GPU
 	public Action<AcceleratorStream, Index2D, ArrayView<float>, ArrayView<float>, ArrayView<float>, ArrayView<float>, int, int, SpecializedValue<int>>
 		fftFloat32BluesteinChirpPad = (_, _, _, _, _, _, _, _, _) =>
 			throw new KernelNotCompiledException(nameof(fftFloat32BluesteinChirpPad), KernelDomain.Fourier);
-
-	public Action<AcceleratorStream, Index2D, ArrayView<float>, ArrayView<float>, int, int>
-		fftFloat32BluesteinZeroTail = (_, _, _, _, _, _) =>
-			throw new KernelNotCompiledException(nameof(fftFloat32BluesteinZeroTail), KernelDomain.Fourier);
 
 	public Action<AcceleratorStream, Index2D, ArrayView<float>, ArrayView<float>, ArrayView<float>, ArrayView<float>, int>
 		fftFloat32BluesteinMulIP = (_, _, _, _, _, _, _) =>
@@ -80,32 +83,34 @@ public partial class GPU
 		fftFloat32TransposeAligned = (_, _, _, _, _, _, _, _) =>
 			throw new KernelNotCompiledException(nameof(fftFloat32TransposeAligned), KernelDomain.Fourier);
 
-	public Action<AcceleratorStream, Index1D, ArrayView<float>, ArrayView<float>, float>
-		fftFloat32ScaleIP = (_, _, _, _, _) =>
-			throw new KernelNotCompiledException(nameof(fftFloat32ScaleIP), KernelDomain.Fourier);
+	public Action<AcceleratorStream, KernelConfig, ArrayView<float>, ArrayView<float>, ArrayView<float>, ArrayView<float>, int, int, SpecializedValue<int>>
+		fftFloat32TwiddleTransposeAligned = (_, _, _, _, _, _, _, _, _) =>
+			throw new KernelNotCompiledException(nameof(fftFloat32TwiddleTransposeAligned), KernelDomain.Fourier);
 
 	internal void LoadFourierFloat32Kernels()
 	{
 		fftRealFloatToSplit = accelerator.LoadAutoGroupedKernel<
 			Index1D, ArrayView<float>, ArrayView<float>, ArrayView<float>>(FftRealFloatToSplit_Kern);
+		fftRealFloatPackEven = accelerator.LoadAutoGroupedKernel<
+			Index1D, ArrayView<float>, ArrayView<float>, ArrayView<float>>(FftRealFloatPackEven_Kern);
+		fftRealUnpackHermitian = accelerator.LoadAutoGroupedKernel<
+			Index1D, ArrayView<float>, ArrayView<float>, ArrayView<float>, ArrayView<float>, int>(FftRealUnpackHermitian_Kern);
 		fftFloat32SharedPow2 = accelerator.LoadKernel<
 			ArrayView<float>, ArrayView<float>, ArrayView<float>, ArrayView<float>, int, int, SpecializedValue<int>>(FftFloat32SharedPow2_Kern);
 		fftFloat32Radix2 = accelerator.LoadAutoGroupedKernel<
-			Index2D, ArrayView<float>, ArrayView<float>, ArrayView<float>, ArrayView<float>, int, int, SpecializedValue<int>>(FftFloat32Radix2_Kern);
+			Index2D, ArrayView<float>, ArrayView<float>, ArrayView<float>, ArrayView<float>, int, int, ulong, int, float, SpecializedValue<int>>(FftFloat32Radix2_Kern);
 		fftFloat32Radix4 = accelerator.LoadAutoGroupedKernel<
-			Index2D, ArrayView<float>, ArrayView<float>, ArrayView<float>, ArrayView<float>, int, int, SpecializedValue<int>>(FftFloat32Radix4_Kern);
+			Index2D, ArrayView<float>, ArrayView<float>, ArrayView<float>, ArrayView<float>, int, int, ulong, int, float, SpecializedValue<int>>(FftFloat32Radix4_Kern);
 		fftFloat32Radix3 = accelerator.LoadAutoGroupedKernel<
-			Index2D, ArrayView<float>, ArrayView<float>, ArrayView<float>, ArrayView<float>, int, int, SpecializedValue<int>>(FftFloat32Radix3_Kern);
+			Index2D, ArrayView<float>, ArrayView<float>, ArrayView<float>, ArrayView<float>, int, int, ulong, int, float, SpecializedValue<int>>(FftFloat32Radix3_Kern);
 		fftFloat32Radix5 = accelerator.LoadAutoGroupedKernel<
-			Index2D, ArrayView<float>, ArrayView<float>, ArrayView<float>, ArrayView<float>, int, int, SpecializedValue<int>>(FftFloat32Radix5_Kern);
+			Index2D, ArrayView<float>, ArrayView<float>, ArrayView<float>, ArrayView<float>, int, int, ulong, int, float, SpecializedValue<int>>(FftFloat32Radix5_Kern);
 		fftFloat32Radix7 = accelerator.LoadAutoGroupedKernel<
-			Index2D, ArrayView<float>, ArrayView<float>, ArrayView<float>, ArrayView<float>, int, int, SpecializedValue<int>>(FftFloat32Radix7_Kern);
+			Index2D, ArrayView<float>, ArrayView<float>, ArrayView<float>, ArrayView<float>, int, int, ulong, int, float, SpecializedValue<int>>(FftFloat32Radix7_Kern);
 		fftFloat32BluesteinInitKernel = accelerator.LoadAutoGroupedKernel<
 			Index1D, ArrayView<float>, ArrayView<float>, int, int, SpecializedValue<int>>(FftFloat32BluesteinInitKernel_Kern);
 		fftFloat32BluesteinChirpPad = accelerator.LoadAutoGroupedKernel<
 			Index2D, ArrayView<float>, ArrayView<float>, ArrayView<float>, ArrayView<float>, int, int, SpecializedValue<int>>(FftFloat32BluesteinChirpPad_Kern);
-		fftFloat32BluesteinZeroTail = accelerator.LoadAutoGroupedKernel<
-			Index2D, ArrayView<float>, ArrayView<float>, int, int>(FftFloat32BluesteinZeroTail_Kern);
 		fftFloat32BluesteinMulIP = accelerator.LoadAutoGroupedKernel<
 			Index2D, ArrayView<float>, ArrayView<float>, ArrayView<float>, ArrayView<float>, int>(FftFloat32BluesteinMulIP_Kern);
 		fftFloat32BluesteinUnpad = accelerator.LoadAutoGroupedKernel<
@@ -114,9 +119,11 @@ public partial class GPU
 			ArrayView<float>, ArrayView<float>, ArrayView<float>, ArrayView<float>, int, int>(FftFloat32Transpose_Kern);
 		fftFloat32TransposeAligned = accelerator.LoadKernel<
 			ArrayView<float>, ArrayView<float>, ArrayView<float>, ArrayView<float>, int, int>(FftFloat32TransposeAligned_Kern);
-		fftFloat32ScaleIP = accelerator.LoadAutoGroupedKernel<
-			Index1D, ArrayView<float>, ArrayView<float>, float>(FftFloat32ScaleIP_Kern);
+		fftFloat32TwiddleTransposeAligned = accelerator.LoadKernel<
+			ArrayView<float>, ArrayView<float>, ArrayView<float>, ArrayView<float>, int, int, SpecializedValue<int>>(FftFloat32TwiddleTransposeAligned_Kern);
 	}
+
+	static int Pad32Bank(int idx) => idx + (idx >> 5);
 
 	static void MulComplex32(ref float r, ref float i, float wr, float wi)
 	{
@@ -125,12 +132,26 @@ public partial class GPU
 		r = t;
 	}
 
-	static void EvalChirp32(int idx, int n, float sign, out float cr, out float ci)
+	static void EvalChirp32(int idx, int n, double sign, out float cr, out float ci)
 	{
+		// Exact modular reduction and double-precision phase avoid float32 phase loss for large N [13].
 		long idxSqMod = (long)idx * idx % (2L * n);
-		float angle = sign * (Fft32Pi * idxSqMod / n);
-		cr = XMath.Cos(angle);
-		ci = XMath.Sin(angle);
+		float angle = (float)(sign * (Fft64Pi * idxSqMod / n));
+		XMath.SinCos(angle, out ci, out cr);
+	}
+
+	static void StoreScaled32(
+		ArrayView<float> dstR, ArrayView<float> dstI, int pos,
+		float r, float i, float scale, SpecializedValue<int> flags)
+	{
+		if ((flags.Value & FftFlagApplyScale) != 0)
+		{
+			dstR[pos] = r * scale;
+			dstI[pos] = i * scale;
+			return;
+		}
+		dstR[pos] = r;
+		dstI[pos] = i;
 	}
 
 	static void FftRealFloatToSplit_Kern(
@@ -140,9 +161,58 @@ public partial class GPU
 		dstImag[index] = 0f;
 	}
 
+	/// <summary>Packs real samples x[2k] + i*x[2k+1] into an N/2 complex array [15].</summary>
+	static void FftRealFloatPackEven_Kern(
+		Index1D index, ArrayView<float> dstReal, ArrayView<float> dstImag, ArrayView<float> srcReal)
+	{
+		int baseIdx = index.X << 1;
+		dstReal[index] = srcReal[baseIdx];
+		dstImag[index] = srcReal[baseIdx + 1];
+	}
+
 	/// <summary>
-	/// Fused shared-memory radix-4/radix-2 DIT block FFT for float32 split complex (2 &lt;= N &lt;= 1024) [20, 22].
-	/// Computes twiddles on-device in parallel and fuses pairs of radix-2 stages to halve barriers.
+	/// Branchless O(N) Hermitian unpack of an N/2 complex FFT into a full N-point real-input spectrum [15].
+	/// Launched with N/2 threads; thread 0 writes DC (0) and Nyquist (N/2), threads k write k and N - k.
+	/// </summary>
+	static void FftRealUnpackHermitian_Kern(
+		Index1D index,
+		ArrayView<float> dstR, ArrayView<float> dstI,
+		ArrayView<float> zR, ArrayView<float> zI,
+		int half)
+	{
+		int k = index.X;
+		int n = half << 1;
+		bool isZero = k == 0;
+		int mirror = Utilities.Select(isZero, 0, half - k);
+
+		float a = zR[k];
+		float b = zI[k];
+		float c = zR[mirror];
+		float d = zI[mirror];
+
+		float evenR = (a + c) * 0.5f;
+		float evenI = (b - d) * 0.5f;
+		float oddR = (b + d) * 0.5f;
+		float oddI = (c - a) * 0.5f;
+
+		float angle = (float)(-Fft64TwoPi * k / n);
+		XMath.SinCos(angle, out float wi, out float wr);
+		float rotR = wr * oddR - wi * oddI;
+		float rotI = wr * oddI + wi * oddR;
+
+		float xkR = evenR + rotR;
+		float xkI = evenI + rotI;
+		dstR[k] = xkR;
+		dstI[k] = xkI;
+
+		int secondIdx = Utilities.Select(isZero, half, n - k);
+		dstR[secondIdx] = Utilities.Select(isZero, evenR - rotR, xkR);
+		dstI[secondIdx] = Utilities.Select(isZero, 0f, -xkI);
+	}
+
+	/// <summary>
+	/// Fused shared-memory radix-4/radix-2 DIT block FFT for float32 split complex (2 &lt;= N &lt;= 2048) [18, 20, 22].
+	/// Pads shared memory to eliminate 32-way bank conflicts, peels stage 0, and uses fused XMath.SinCos.
 	/// </summary>
 	static void FftFloat32SharedPow2_Kern(
 		ArrayView<float> dstReal, ArrayView<float> dstImag,
@@ -150,15 +220,16 @@ public partial class GPU
 		int n, int log2N, SpecializedValue<int> inverse)
 	{
 		ArrayView<float> shared = SharedMemory.GetDynamic<float>();
+		int planeStride = Pad32Bank(n);
 		int batchOffset = Grid.IdxX * n;
 		int tid = Group.IdxX;
 		int groupDim = Group.DimX;
 
 		for (int i = tid; i < n; i += groupDim)
 		{
-			int rev = FftBitReverse(i, log2N);
+			int rev = Pad32Bank(FftBitReverse(i, log2N));
 			shared[rev] = srcReal[batchOffset + i];
-			shared[n + rev] = srcImag[batchOffset + i];
+			shared[planeStride + rev] = srcImag[batchOffset + i];
 		}
 
 		Group.Barrier();
@@ -166,6 +237,43 @@ public partial class GPU
 		float sign = Utilities.Select(inverse.Value != 0, 1f, -1f);
 		int stage = 0;
 		int quarterN = n >> 2;
+
+		// Stage 0 (uniform): quarter == 1, k == 0 => w1 = w2 = (1, 0), zero trig evaluations.
+		if (log2N >= 2)
+		{
+			for (int b = tid; b < quarterN; b += groupDim)
+			{
+				int baseIdx = b << 2;
+				int p0 = Pad32Bank(baseIdx);
+				int p1 = Pad32Bank(baseIdx + 1);
+				int p2 = Pad32Bank(baseIdx + 2);
+				int p3 = Pad32Bank(baseIdx + 3);
+
+				float b0r = shared[p0], b0i = shared[planeStride + p0];
+				float b1r = shared[p1], b1i = shared[planeStride + p1];
+				float b2r = shared[p2], b2i = shared[planeStride + p2];
+				float b3r = shared[p3], b3i = shared[planeStride + p3];
+
+				float u0r = b0r + b1r, u0i = b0i + b1i;
+				float u1r = b0r - b1r, u1i = b0i - b1i;
+				float u2r = b2r + b3r, u2i = b2i + b3i;
+				float u3r = b2r - b3r, u3i = b2i - b3i;
+				float rot3r = -sign * u3i;
+				float rot3i = sign * u3r;
+
+				shared[p0] = u0r + u2r;
+				shared[planeStride + p0] = u0i + u2i;
+				shared[p1] = u1r + rot3r;
+				shared[planeStride + p1] = u1i + rot3i;
+				shared[p2] = u0r - u2r;
+				shared[planeStride + p2] = u0i - u2i;
+				shared[p3] = u1r - rot3r;
+				shared[planeStride + p3] = u1i - rot3i;
+			}
+
+			Group.Barrier();
+			stage = 2;
+		}
 
 		while (stage + 2 <= log2N)
 		{
@@ -178,20 +286,19 @@ public partial class GPU
 				int k = b & mask;
 				int block = b >> stage;
 				int idx0 = (block << (stage + 2)) + k;
-				int idx1 = idx0 + quarter;
-				int idx2 = idx1 + quarter;
-				int idx3 = idx2 + quarter;
+				int p0 = Pad32Bank(idx0);
+				int p1 = Pad32Bank(idx0 + quarter);
+				int p2 = Pad32Bank(idx0 + (quarter << 1));
+				int p3 = Pad32Bank(idx0 + quarter * 3);
 
-				float angle1 = angleStep * k;
-				float w1r = XMath.Cos(angle1);
-				float w1i = XMath.Sin(angle1);
+				XMath.SinCos(angleStep * k, out float w1i, out float w1r);
 				float w2r = w1r * w1r - w1i * w1i;
 				float w2i = 2f * w1r * w1i;
 
-				float b0r = shared[idx0], b0i = shared[n + idx0];
-				float b1r = shared[idx1], b1i = shared[n + idx1];
-				float b2r = shared[idx2], b2i = shared[n + idx2];
-				float b3r = shared[idx3], b3i = shared[n + idx3];
+				float b0r = shared[p0], b0i = shared[planeStride + p0];
+				float b1r = shared[p1], b1i = shared[planeStride + p1];
+				float b2r = shared[p2], b2i = shared[planeStride + p2];
+				float b3r = shared[p3], b3i = shared[planeStride + p3];
 
 				MulComplex32(ref b1r, ref b1i, w2r, w2i);
 				MulComplex32(ref b3r, ref b3i, w2r, w2i);
@@ -207,14 +314,14 @@ public partial class GPU
 				float rot3r = -sign * u3i;
 				float rot3i = sign * u3r;
 
-				shared[idx0] = u0r + u2r;
-				shared[n + idx0] = u0i + u2i;
-				shared[idx1] = u1r + rot3r;
-				shared[n + idx1] = u1i + rot3i;
-				shared[idx2] = u0r - u2r;
-				shared[n + idx2] = u0i - u2i;
-				shared[idx3] = u1r - rot3r;
-				shared[n + idx3] = u1i - rot3i;
+				shared[p0] = u0r + u2r;
+				shared[planeStride + p0] = u0i + u2i;
+				shared[p1] = u1r + rot3r;
+				shared[planeStride + p1] = u1i + rot3i;
+				shared[p2] = u0r - u2r;
+				shared[planeStride + p2] = u0i - u2i;
+				shared[p3] = u1r - rot3r;
+				shared[planeStride + p3] = u1i - rot3i;
 			}
 
 			Group.Barrier();
@@ -233,17 +340,18 @@ public partial class GPU
 				int k = b & mask;
 				int block = b >> stage;
 				int idx0 = (block << (stage + 1)) + k;
-				int idx1 = idx0 + half;
+				int p0 = Pad32Bank(idx0);
+				int p1 = Pad32Bank(idx0 + half);
 
-				float angle = angleStep * k;
-				float ur = shared[idx0], ui = shared[n + idx0];
-				float vr = shared[idx1], vi = shared[n + idx1];
-				MulComplex32(ref vr, ref vi, XMath.Cos(angle), XMath.Sin(angle));
+				XMath.SinCos(angleStep * k, out float wi, out float wr);
+				float ur = shared[p0], ui = shared[planeStride + p0];
+				float vr = shared[p1], vi = shared[planeStride + p1];
+				MulComplex32(ref vr, ref vi, wr, wi);
 
-				shared[idx0] = ur + vr;
-				shared[n + idx0] = ui + vi;
-				shared[idx1] = ur - vr;
-				shared[n + idx1] = ui - vi;
+				shared[p0] = ur + vr;
+				shared[planeStride + p0] = ui + vi;
+				shared[p1] = ur - vr;
+				shared[planeStride + p1] = ui - vi;
 			}
 
 			Group.Barrier();
@@ -252,8 +360,9 @@ public partial class GPU
 		float scale = Utilities.Select(inverse.Value != 0, 1f / n, 1f);
 		for (int i = tid; i < n; i += groupDim)
 		{
-			dstReal[batchOffset + i] = shared[i] * scale;
-			dstImag[batchOffset + i] = shared[n + i] * scale;
+			int pi = Pad32Bank(i);
+			dstReal[batchOffset + i] = shared[pi] * scale;
+			dstImag[batchOffset + i] = shared[planeStride + pi] * scale;
 		}
 	}
 
@@ -261,12 +370,12 @@ public partial class GPU
 		Index2D index,
 		ArrayView<float> dstR, ArrayView<float> dstI,
 		ArrayView<float> srcR, ArrayView<float> srcI,
-		int n, int m, SpecializedValue<int> inverse)
+		int n, int m, ulong mMagic, int mShift, float scale, SpecializedValue<int> flags)
 	{
 		int stride = n >> 1;
 		int local = index.X;
 		int batch = index.Y;
-		int j = local / m;
+		int j = FastDivM(local, mMagic, mShift, flags);
 		int k = local - j * m;
 		int batchOffset = batch * n;
 		int inBase = batchOffset + local;
@@ -274,45 +383,42 @@ public partial class GPU
 
 		float b0r = srcR[inBase], b0i = srcI[inBase];
 		float b1r = srcR[inBase + stride], b1i = srcI[inBase + stride];
-		if (m > 1)
+		if ((flags.Value & FftFlagHasTwiddles) != 0)
 		{
-			float sign = Utilities.Select(inverse.Value != 0, 1f, -1f);
-			float angle = sign * (Fft32TwoPi * k / (m << 1));
-			MulComplex32(ref b1r, ref b1i, XMath.Cos(angle), XMath.Sin(angle));
+			float sign = Utilities.Select((flags.Value & FftFlagInverse) != 0, 1f, -1f);
+			XMath.SinCos(sign * (Fft32TwoPi * k / (m << 1)), out float wi, out float wr);
+			MulComplex32(ref b1r, ref b1i, wr, wi);
 		}
 
-		dstR[outBase] = b0r + b1r;
-		dstI[outBase] = b0i + b1i;
-		dstR[outBase + m] = b0r - b1r;
-		dstI[outBase + m] = b0i - b1i;
+		StoreScaled32(dstR, dstI, outBase, b0r + b1r, b0i + b1i, scale, flags);
+		StoreScaled32(dstR, dstI, outBase + m, b0r - b1r, b0i - b1i, scale, flags);
 	}
 
 	static void FftFloat32Radix4_Kern(
 		Index2D index,
 		ArrayView<float> dstR, ArrayView<float> dstI,
 		ArrayView<float> srcR, ArrayView<float> srcI,
-		int n, int m, SpecializedValue<int> inverse)
+		int n, int m, ulong mMagic, int mShift, float scale, SpecializedValue<int> flags)
 	{
 		int stride = n >> 2;
 		int local = index.X;
 		int batch = index.Y;
-		int j = local / m;
+		int j = FastDivM(local, mMagic, mShift, flags);
 		int k = local - j * m;
 		int batchOffset = batch * n;
 		int inBase = batchOffset + local;
 		int s2 = stride << 1, s3 = s2 + stride;
 		int m2 = m << 1, m3 = m2 + m;
 		int outBase = batchOffset + j * (m << 2) + k;
-		float sign = Utilities.Select(inverse.Value != 0, 1f, -1f);
+		float sign = Utilities.Select((flags.Value & FftFlagInverse) != 0, 1f, -1f);
 
 		float b0r = srcR[inBase], b0i = srcI[inBase];
 		float b1r = srcR[inBase + stride], b1i = srcI[inBase + stride];
 		float b2r = srcR[inBase + s2], b2i = srcI[inBase + s2];
 		float b3r = srcR[inBase + s3], b3i = srcI[inBase + s3];
-		if (m > 1)
+		if ((flags.Value & FftFlagHasTwiddles) != 0)
 		{
-			float angle = sign * (Fft32TwoPi * k / (m << 2));
-			float w1r = XMath.Cos(angle), w1i = XMath.Sin(angle);
+			XMath.SinCos(sign * (Fft32TwoPi * k / (m << 2)), out float w1i, out float w1r);
 			float w2r = w1r * w1r - w1i * w1i, w2i = 2f * w1r * w1i;
 			float w3r = w2r * w1r - w2i * w1i, w3i = w2r * w1i + w2i * w1r;
 			MulComplex32(ref b1r, ref b1i, w1r, w1i);
@@ -326,40 +432,35 @@ public partial class GPU
 		float t3r = b1r - b3r, t3i = b1i - b3i;
 		float t3ir = -sign * t3i, t3ii = sign * t3r;
 
-		dstR[outBase] = t0r + t2r;
-		dstI[outBase] = t0i + t2i;
-		dstR[outBase + m] = t1r + t3ir;
-		dstI[outBase + m] = t1i + t3ii;
-		dstR[outBase + m2] = t0r - t2r;
-		dstI[outBase + m2] = t0i - t2i;
-		dstR[outBase + m3] = t1r - t3ir;
-		dstI[outBase + m3] = t1i - t3ii;
+		StoreScaled32(dstR, dstI, outBase, t0r + t2r, t0i + t2i, scale, flags);
+		StoreScaled32(dstR, dstI, outBase + m, t1r + t3ir, t1i + t3ii, scale, flags);
+		StoreScaled32(dstR, dstI, outBase + m2, t0r - t2r, t0i - t2i, scale, flags);
+		StoreScaled32(dstR, dstI, outBase + m3, t1r - t3ir, t1i - t3ii, scale, flags);
 	}
 
 	static void FftFloat32Radix3_Kern(
 		Index2D index,
 		ArrayView<float> dstR, ArrayView<float> dstI,
 		ArrayView<float> srcR, ArrayView<float> srcI,
-		int n, int m, SpecializedValue<int> inverse)
+		int n, int m, ulong mMagic, int mShift, float scale, SpecializedValue<int> flags)
 	{
 		int stride = n / 3;
 		int local = index.X;
 		int batch = index.Y;
-		int j = local / m;
+		int j = FastDivM(local, mMagic, mShift, flags);
 		int k = local - j * m;
 		int batchOffset = batch * n;
 		int inBase = batchOffset + local;
 		int s2 = stride * 2, m2 = m * 2;
 		int outBase = batchOffset + j * (m * 3) + k;
-		float sign = Utilities.Select(inverse.Value != 0, 1f, -1f);
+		float sign = Utilities.Select((flags.Value & FftFlagInverse) != 0, 1f, -1f);
 
 		float b0r = srcR[inBase], b0i = srcI[inBase];
 		float b1r = srcR[inBase + stride], b1i = srcI[inBase + stride];
 		float b2r = srcR[inBase + s2], b2i = srcI[inBase + s2];
-		if (m > 1)
+		if ((flags.Value & FftFlagHasTwiddles) != 0)
 		{
-			float angle = sign * (Fft32TwoPi * k / (m * 3));
-			float w1r = XMath.Cos(angle), w1i = XMath.Sin(angle);
+			XMath.SinCos(sign * (Fft32TwoPi * k / (m * 3)), out float w1i, out float w1r);
 			float w2r = w1r * w1r - w1i * w1i, w2i = 2f * w1r * w1i;
 			MulComplex32(ref b1r, ref b1i, w1r, w1i);
 			MulComplex32(ref b2r, ref b2i, w2r, w2i);
@@ -371,41 +472,37 @@ public partial class GPU
 		float reR = b0r + Fft32Cos2Pi3 * sumR, reI = b0i + Fft32Cos2Pi3 * sumI;
 		float imR = -s3 * diffI, imI = s3 * diffR;
 
-		dstR[outBase] = b0r + sumR;
-		dstI[outBase] = b0i + sumI;
-		dstR[outBase + m] = reR + imR;
-		dstI[outBase + m] = reI + imI;
-		dstR[outBase + m2] = reR - imR;
-		dstI[outBase + m2] = reI - imI;
+		StoreScaled32(dstR, dstI, outBase, b0r + sumR, b0i + sumI, scale, flags);
+		StoreScaled32(dstR, dstI, outBase + m, reR + imR, reI + imI, scale, flags);
+		StoreScaled32(dstR, dstI, outBase + m2, reR - imR, reI - imI, scale, flags);
 	}
 
 	static void FftFloat32Radix5_Kern(
 		Index2D index,
 		ArrayView<float> dstR, ArrayView<float> dstI,
 		ArrayView<float> srcR, ArrayView<float> srcI,
-		int n, int m, SpecializedValue<int> inverse)
+		int n, int m, ulong mMagic, int mShift, float scale, SpecializedValue<int> flags)
 	{
 		int stride = n / 5;
 		int local = index.X;
 		int batch = index.Y;
-		int j = local / m;
+		int j = FastDivM(local, mMagic, mShift, flags);
 		int k = local - j * m;
 		int batchOffset = batch * n;
 		int inBase = batchOffset + local;
 		int s2 = stride * 2, s3 = stride * 3, s4 = stride * 4;
 		int m2 = m * 2, m3 = m * 3, m4 = m * 4;
 		int outBase = batchOffset + j * (m * 5) + k;
-		float sign = Utilities.Select(inverse.Value != 0, 1f, -1f);
+		float sign = Utilities.Select((flags.Value & FftFlagInverse) != 0, 1f, -1f);
 
 		float b0r = srcR[inBase], b0i = srcI[inBase];
 		float b1r = srcR[inBase + stride], b1i = srcI[inBase + stride];
 		float b2r = srcR[inBase + s2], b2i = srcI[inBase + s2];
 		float b3r = srcR[inBase + s3], b3i = srcI[inBase + s3];
 		float b4r = srcR[inBase + s4], b4i = srcI[inBase + s4];
-		if (m > 1)
+		if ((flags.Value & FftFlagHasTwiddles) != 0)
 		{
-			float angle = sign * (Fft32TwoPi * k / (m * 5));
-			float w1r = XMath.Cos(angle), w1i = XMath.Sin(angle);
+			XMath.SinCos(sign * (Fft32TwoPi * k / (m * 5)), out float w1i, out float w1r);
 			float w2r = w1r * w1r - w1i * w1i, w2i = 2f * w1r * w1i;
 			float w3r = w2r * w1r - w2i * w1i, w3i = w2r * w1i + w2i * w1r;
 			float w4r = w2r * w2r - w2i * w2i, w4i = 2f * w2r * w2i;
@@ -428,35 +525,30 @@ public partial class GPU
 		float i1r = -(sin1 * t3i + sin2 * t4i), i1i = sin1 * t3r + sin2 * t4r;
 		float i2r = -(sin2 * t3i - sin1 * t4i), i2i = sin2 * t3r - sin1 * t4r;
 
-		dstR[outBase] = b0r + t1r + t2r;
-		dstI[outBase] = b0i + t1i + t2i;
-		dstR[outBase + m] = r1r + i1r;
-		dstI[outBase + m] = r1i + i1i;
-		dstR[outBase + m4] = r1r - i1r;
-		dstI[outBase + m4] = r1i - i1i;
-		dstR[outBase + m2] = r2r + i2r;
-		dstI[outBase + m2] = r2i + i2i;
-		dstR[outBase + m3] = r2r - i2r;
-		dstI[outBase + m3] = r2i - i2i;
+		StoreScaled32(dstR, dstI, outBase, b0r + t1r + t2r, b0i + t1i + t2i, scale, flags);
+		StoreScaled32(dstR, dstI, outBase + m, r1r + i1r, r1i + i1i, scale, flags);
+		StoreScaled32(dstR, dstI, outBase + m4, r1r - i1r, r1i - i1i, scale, flags);
+		StoreScaled32(dstR, dstI, outBase + m2, r2r + i2r, r2i + i2i, scale, flags);
+		StoreScaled32(dstR, dstI, outBase + m3, r2r - i2r, r2i - i2i, scale, flags);
 	}
 
 	static void FftFloat32Radix7_Kern(
 		Index2D index,
 		ArrayView<float> dstR, ArrayView<float> dstI,
 		ArrayView<float> srcR, ArrayView<float> srcI,
-		int n, int m, SpecializedValue<int> inverse)
+		int n, int m, ulong mMagic, int mShift, float scale, SpecializedValue<int> flags)
 	{
 		int stride = n / 7;
 		int local = index.X;
 		int batch = index.Y;
-		int j = local / m;
+		int j = FastDivM(local, mMagic, mShift, flags);
 		int k = local - j * m;
 		int batchOffset = batch * n;
 		int inBase = batchOffset + local;
 		int s2 = stride * 2, s3 = stride * 3, s4 = stride * 4, s5 = stride * 5, s6 = stride * 6;
 		int m2 = m * 2, m3 = m * 3, m4 = m * 4, m5 = m * 5, m6 = m * 6;
 		int outBase = batchOffset + j * (m * 7) + k;
-		float sign = Utilities.Select(inverse.Value != 0, 1f, -1f);
+		float sign = Utilities.Select((flags.Value & FftFlagInverse) != 0, 1f, -1f);
 
 		float b0r = srcR[inBase], b0i = srcI[inBase];
 		float b1r = srcR[inBase + stride], b1i = srcI[inBase + stride];
@@ -465,10 +557,9 @@ public partial class GPU
 		float b4r = srcR[inBase + s4], b4i = srcI[inBase + s4];
 		float b5r = srcR[inBase + s5], b5i = srcI[inBase + s5];
 		float b6r = srcR[inBase + s6], b6i = srcI[inBase + s6];
-		if (m > 1)
+		if ((flags.Value & FftFlagHasTwiddles) != 0)
 		{
-			float angle = sign * (Fft32TwoPi * k / (m * 7));
-			float w1r = XMath.Cos(angle), w1i = XMath.Sin(angle);
+			XMath.SinCos(sign * (Fft32TwoPi * k / (m * 7)), out float w1i, out float w1r);
 			float w2r = w1r * w1r - w1i * w1i, w2i = 2f * w1r * w1i;
 			float w3r = w2r * w1r - w2i * w1i, w3i = w2r * w1i + w2i * w1r;
 			float w4r = w2r * w2r - w2i * w2i, w4i = 2f * w2r * w2i;
@@ -501,23 +592,16 @@ public partial class GPU
 		float i2r = -(sin2 * d1i - sin3 * d2i - sin1 * d3i), i2i = sin2 * d1r - sin3 * d2r - sin1 * d3r;
 		float i3r = -(sin3 * d1i - sin1 * d2i + sin2 * d3i), i3i = sin3 * d1r - sin1 * d2r + sin2 * d3r;
 
-		dstR[outBase] = b0r + t1r + t2r + t3r;
-		dstI[outBase] = b0i + t1i + t2i + t3i;
-		dstR[outBase + m] = r1r + i1r;
-		dstI[outBase + m] = r1i + i1i;
-		dstR[outBase + m6] = r1r - i1r;
-		dstI[outBase + m6] = r1i - i1i;
-		dstR[outBase + m2] = r2r + i2r;
-		dstI[outBase + m2] = r2i + i2i;
-		dstR[outBase + m5] = r2r - i2r;
-		dstI[outBase + m5] = r2i - i2i;
-		dstR[outBase + m3] = r3r + i3r;
-		dstI[outBase + m3] = r3i + i3i;
-		dstR[outBase + m4] = r3r - i3r;
-		dstI[outBase + m4] = r3i - i3i;
+		StoreScaled32(dstR, dstI, outBase, b0r + t1r + t2r + t3r, b0i + t1i + t2i + t3i, scale, flags);
+		StoreScaled32(dstR, dstI, outBase + m, r1r + i1r, r1i + i1i, scale, flags);
+		StoreScaled32(dstR, dstI, outBase + m6, r1r - i1r, r1i - i1i, scale, flags);
+		StoreScaled32(dstR, dstI, outBase + m2, r2r + i2r, r2i + i2i, scale, flags);
+		StoreScaled32(dstR, dstI, outBase + m5, r2r - i2r, r2i - i2i, scale, flags);
+		StoreScaled32(dstR, dstI, outBase + m3, r3r + i3r, r3i + i3i, scale, flags);
+		StoreScaled32(dstR, dstI, outBase + m4, r3r - i3r, r3i - i3i, scale, flags);
 	}
 
-	/// <summary>Branchless Bluestein convolution kernel initialization on-device [17].</summary>
+	/// <summary>Branchless Bluestein convolution kernel initialization on-device [13].</summary>
 	static void FftFloat32BluesteinInitKernel_Kern(
 		Index1D index,
 		ArrayView<float> kernelR, ArrayView<float> kernelI,
@@ -529,12 +613,13 @@ public partial class GPU
 		int dist = Utilities.Select(isLower, idx, convLen - idx);
 		bool isActive = isLower | isUpper;
 
-		float kernelSign = Utilities.Select(inverse.Value != 0, -1f, 1f);
+		double kernelSign = Utilities.Select(inverse.Value != 0, -1.0, 1.0);
 		EvalChirp32(dist, n, kernelSign, out float kr, out float ki);
 		kernelR[idx] = Utilities.Select(isActive, kr, 0f);
 		kernelI[idx] = Utilities.Select(isActive, ki, 0f);
 	}
 
+	/// <summary>Fused branchless Bluestein chirp multiply + zero-padding over [0, convLen) [13].</summary>
 	static void FftFloat32BluesteinChirpPad_Kern(
 		Index2D index,
 		ArrayView<float> dstR, ArrayView<float> dstI,
@@ -543,24 +628,18 @@ public partial class GPU
 	{
 		int idx = index.X;
 		int batch = index.Y;
-		float sign = Utilities.Select(inverse.Value != 0, 1f, -1f);
-		EvalChirp32(idx, n, sign, out float cr, out float ci);
+		bool inRange = idx < n;
+		int safeIdx = Utilities.Select(inRange, idx, 0);
+		double sign = Utilities.Select(inverse.Value != 0, 1.0, -1.0);
+		EvalChirp32(safeIdx, n, sign, out float cr, out float ci);
 
-		int sIdx = batch * n + idx;
+		int sIdx = batch * n + safeIdx;
 		float sr = srcR[sIdx], si = srcI[sIdx];
 		MulComplex32(ref sr, ref si, cr, ci);
 
 		int dIdx = batch * convLen + idx;
-		dstR[dIdx] = sr;
-		dstI[dIdx] = si;
-	}
-
-	static void FftFloat32BluesteinZeroTail_Kern(
-		Index2D index, ArrayView<float> dstR, ArrayView<float> dstI, int n, int convLen)
-	{
-		int dIdx = index.Y * convLen + n + index.X;
-		dstR[dIdx] = 0f;
-		dstI[dIdx] = 0f;
+		dstR[dIdx] = Utilities.Select(inRange, sr, 0f);
+		dstI[dIdx] = Utilities.Select(inRange, si, 0f);
 	}
 
 	static void FftFloat32BluesteinMulIP_Kern(
@@ -585,7 +664,7 @@ public partial class GPU
 	{
 		int idx = index.X;
 		int batch = index.Y;
-		float sign = Utilities.Select(inverse.Value != 0, 1f, -1f);
+		double sign = Utilities.Select(inverse.Value != 0, 1.0, -1.0);
 		float scale = Utilities.Select(inverse.Value != 0, 1f / n, 1f);
 		EvalChirp32(idx, n, sign, out float cr, out float ci);
 
@@ -596,6 +675,42 @@ public partial class GPU
 		int dIdx = batch * n + idx;
 		dstR[dIdx] = sr * scale;
 		dstI[dIdx] = si * scale;
+	}
+
+	/// <summary>
+	/// Fused Bailey 4-step twiddle multiplication and aligned tiled transpose for split float32 [12], [16].
+	/// </summary>
+	static void FftFloat32TwiddleTransposeAligned_Kern(
+		ArrayView<float> dstR, ArrayView<float> dstI,
+		ArrayView<float> srcR, ArrayView<float> srcI,
+		int rows, int cols, SpecializedValue<int> inverse)
+	{
+		ArrayView<float> tileR = SharedMemory.Allocate<float>(FftTransposeTile * FftTransposeStride);
+		ArrayView<float> tileI = SharedMemory.Allocate<float>(FftTransposeTile * FftTransposeStride);
+		int x = Grid.IdxX * FftTransposeTile + Group.IdxX;
+		int y = Grid.IdxY * FftTransposeTile + Group.IdxY;
+
+		double sign = Utilities.Select(inverse.Value != 0, 1.0, -1.0);
+		double nTotal = (double)rows * cols;
+		float angle = (float)(sign * (Fft64TwoPi * ((long)x * y) / nTotal));
+		XMath.SinCos(angle, out float wi, out float wr);
+
+		int s = y * cols + x;
+		float vr = srcR[s];
+		float vi = srcI[s];
+		MulComplex32(ref vr, ref vi, wr, wi);
+
+		int tIn = Group.IdxY * FftTransposeStride + Group.IdxX;
+		tileR[tIn] = vr;
+		tileI[tIn] = vi;
+		Group.Barrier();
+
+		int outX = Grid.IdxY * FftTransposeTile + Group.IdxX;
+		int outY = Grid.IdxX * FftTransposeTile + Group.IdxY;
+		int d = outY * rows + outX;
+		int tOut = Group.IdxX * FftTransposeStride + Group.IdxY;
+		dstR[d] = tileR[tOut];
+		dstI[d] = tileI[tOut];
 	}
 
 	static void FftFloat32TransposeAligned_Kern(
@@ -652,12 +767,5 @@ public partial class GPU
 			dstR[d] = tileR[t];
 			dstI[d] = tileI[t];
 		}
-	}
-
-	static void FftFloat32ScaleIP_Kern(
-		Index1D index, ArrayView<float> real, ArrayView<float> imag, float scale)
-	{
-		real[index] *= scale;
-		imag[index] *= scale;
 	}
 }

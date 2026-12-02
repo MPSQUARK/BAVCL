@@ -2,6 +2,9 @@
 using System;
 using System.Buffers;
 using System.Numerics;
+using System.Runtime.InteropServices;
+using System.Runtime.Intrinsics;
+using System.Runtime.Intrinsics.X86;
 using BAVCL.Modules.Validation;
 
 namespace BAVCL.Modules.Fourier;
@@ -65,7 +68,7 @@ internal static class FourierCore
 	public static void ForwardIP(VectorComplex64 input) => TransformComplex64IP(input, inverse: false);
 	public static void InverseIP(VectorComplex64 input) => TransformComplex64IP(input, inverse: true);
 
-	/// <summary>Overflow- and underflow-safe Euclidean magnitude via IEEE-754 <see cref="float.Hypot"/> [5].</summary>
+	/// <summary>Overflow- and underflow-safe Euclidean magnitude via IEEE-754 <see cref="float.Hypot"/>.</summary>
 	public static Vector Magnitude(FftResult spectrum)
 	{
 		ArgumentNullException.ThrowIfNull(spectrum);
@@ -232,8 +235,7 @@ internal static class FourierCore
 			Span<double> im = imArr.AsSpan(0, length);
 			Deinterleave(input, re, im);
 			ExecuteComplex64Split(shapeSource, re, im, inverse);
-			for (int i = 0; i < length; i++)
-				output[i] = new Complex(re[i], im[i]);
+			Interleave(re, im, output);
 		}
 		finally
 		{
@@ -252,11 +254,61 @@ internal static class FourierCore
 
 	private static void Deinterleave(ReadOnlySpan<Complex> src, Span<double> re, Span<double> im)
 	{
-		for (int i = 0; i < src.Length; i++)
+		int len = src.Length;
+		int i = 0;
+
+		if (Avx2.IsSupported && len >= 4)
+		{
+			ReadOnlySpan<double> interleaved = MemoryMarshal.Cast<Complex, double>(src);
+			ref double srcRef = ref MemoryMarshal.GetReference(interleaved);
+			ref double reRef = ref MemoryMarshal.GetReference(re);
+			ref double imRef = ref MemoryMarshal.GetReference(im);
+
+			for (; i <= len - 4; i += 4)
+			{
+				Vector256<double> v0 = Vector256.LoadUnsafe(ref srcRef, (nuint)(i * 2));
+				Vector256<double> v1 = Vector256.LoadUnsafe(ref srcRef, (nuint)(i * 2 + 4));
+				Vector256<double> lo = Avx.UnpackLow(v0, v1);   // [r0, r2, r1, r3]
+				Vector256<double> hi = Avx.UnpackHigh(v0, v1);  // [i0, i2, i1, i3]
+				Avx2.Permute4x64(lo, 0xD8).StoreUnsafe(ref reRef, (nuint)i);
+				Avx2.Permute4x64(hi, 0xD8).StoreUnsafe(ref imRef, (nuint)i);
+			}
+		}
+
+		for (; i < len; i++)
 		{
 			re[i] = src[i].Real;
 			im[i] = src[i].Imaginary;
 		}
+	}
+
+	private static void Interleave(ReadOnlySpan<double> re, ReadOnlySpan<double> im, Span<Complex> dst)
+	{
+		int len = re.Length;
+		int i = 0;
+
+		if (Avx2.IsSupported && len >= 4)
+		{
+			Span<double> interleaved = MemoryMarshal.Cast<Complex, double>(dst);
+			ref double dstRef = ref MemoryMarshal.GetReference(interleaved);
+			ref double reRef = ref MemoryMarshal.GetReference(re);
+			ref double imRef = ref MemoryMarshal.GetReference(im);
+
+			for (; i <= len - 4; i += 4)
+			{
+				Vector256<double> rVec = Vector256.LoadUnsafe(ref reRef, (nuint)i);
+				Vector256<double> iVec = Vector256.LoadUnsafe(ref imRef, (nuint)i);
+				Vector256<double> lo = Avx.UnpackLow(rVec, iVec);   // [r0, i0, r2, i2]
+				Vector256<double> hi = Avx.UnpackHigh(rVec, iVec);  // [r1, i1, r3, i3]
+				Vector256<double> out0 = Avx.Permute2x128(lo, hi, 0x20); // [r0, i0, r1, i1]
+				Vector256<double> out1 = Avx.Permute2x128(lo, hi, 0x31); // [r2, i2, r3, i3]
+				out0.StoreUnsafe(ref dstRef, (nuint)(i * 2));
+				out1.StoreUnsafe(ref dstRef, (nuint)(i * 2 + 4));
+			}
+		}
+
+		for (; i < len; i++)
+			dst[i] = new Complex(re[i], im[i]);
 	}
 }
 #pragma warning restore CS0618

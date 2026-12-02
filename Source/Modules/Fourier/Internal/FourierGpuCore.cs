@@ -18,10 +18,21 @@ namespace BAVCL.Modules.Fourier;
 /// </summary>
 internal static class FourierGpuCore
 {
-	private const int MaxSharedPow2Length = 1024;
+	private const int MaxSharedPow2Length64 = 1024;
+	private const int MaxSharedPow2Length32 = 2048;
+	private const int MaxBaileyPow2Length64 = 65_536;
 
-	private static bool IsSharedPow2(int n) =>
-		n >= 2 && n <= MaxSharedPow2Length && BitOperations.IsPow2(n);
+	private static bool IsSharedPow264(int n) =>
+		n >= 2 && n <= MaxSharedPow2Length64 && BitOperations.IsPow2(n);
+
+	private static bool IsSharedPow232(int n) =>
+		n >= 2 && n <= MaxSharedPow2Length32 && BitOperations.IsPow2(n);
+
+	private static bool IsBaileyPow264(int n, int batchCount) =>
+		batchCount == 1 && n > MaxSharedPow2Length64 && n <= MaxBaileyPow2Length64 && BitOperations.IsPow2(n);
+
+	private static bool IsBaileyPow232(int n, int batchCount) =>
+		batchCount == 1 && n > MaxSharedPow2Length32 && n <= MaxSharedPow2Length32 * MaxSharedPow2Length32 && BitOperations.IsPow2(n);
 
 	private static int BluesteinConvLength(int n, int[] factors)
 	{
@@ -42,6 +53,32 @@ internal static class FourierGpuCore
 		if (inverse)
 			return new SpecializedValue<int>(1);
 		return new SpecializedValue<int>(0);
+	}
+
+	private static SpecializedValue<int> StageFlags(bool inverse, int m, bool applyScale, bool isPow2M)
+	{
+		int bits = 0;
+		if (inverse)
+			bits |= GPU.FftFlagInverse;
+		if (m > 1)
+			bits |= GPU.FftFlagHasTwiddles;
+		if (applyScale)
+			bits |= GPU.FftFlagApplyScale;
+		if (isPow2M)
+			bits |= GPU.FftFlagPow2M;
+		return new SpecializedValue<int>(bits);
+	}
+
+	private static void ComputeStageDivisor(int m, out ulong mMagic, out int mShift, out bool isPow2M)
+	{
+		isPow2M = BitOperations.IsPow2(m);
+		if (isPow2M)
+		{
+			mMagic = 0UL;
+			mShift = BitOperations.Log2((uint)m);
+			return;
+		}
+		FftMath.ComputeFastDivisor(m, out mMagic, out mShift);
 	}
 
 	// ---- Public module entry points ----
@@ -181,7 +218,7 @@ internal static class FourierGpuCore
 
 		int[] factors = FftMath.Factorize(n);
 		int convLen = BluesteinConvLength(n, factors);
-		bool needsScratch = !IsSharedPow2(n) && convLen == 0;
+		bool needsScratch = !IsSharedPow264(n) && convLen == 0;
 		ElementBufferPool<Complex> pool = BufferPools.For(gpu).Complex;
 
 		using BufferEntity<Complex>? scratch = RentIf(pool, needsScratch, n);
@@ -190,7 +227,7 @@ internal static class FourierGpuCore
 		using BufferEntity<Complex>? workB = RentIf(pool, convLen > 0, convLen);
 
 		ICacheable[] modified = CollectPins(dst, scratch?.PinTarget, kernel?.PinTarget, workA?.PinTarget, workB?.PinTarget);
-		ICacheable[] readOnly = inPlace ? [] : [src];
+		ICacheable[] readOnly = ReadOnlyPin(src, inPlace);
 
 		using (GpuScope.Begin(modified, readOnly))
 		{
@@ -215,30 +252,32 @@ internal static class FourierGpuCore
 		int colConv = BluesteinConvLength(rows, colFactors);
 		int maxKernel = Math.Max(rowConv, colConv);
 		int maxBatchConv = Math.Max(checked(rows * rowConv), checked(cols * colConv));
+		bool needsScratch = (!IsSharedPow264(cols) && cols > 1 && rowConv == 0)
+			|| (!IsSharedPow264(rows) && rows > 1 && colConv == 0);
 
 		using BufferEntity<Complex> bufA = pool.Rent(total);
 		using BufferEntity<Complex> bufB = pool.Rent(total);
-		using BufferEntity<Complex> stageScratch = pool.Rent(total);
+		using BufferEntity<Complex>? stageScratch = RentIf(pool, needsScratch, total);
 		using BufferEntity<Complex>? kernel = RentIf(pool, maxKernel > 0, maxKernel);
 		using BufferEntity<Complex>? workA = RentIf(pool, maxBatchConv > 0, maxBatchConv);
 		using BufferEntity<Complex>? workB = RentIf(pool, maxBatchConv > 0, maxBatchConv);
 
 		ICacheable[] modified = CollectPins(
-			dst, bufA.PinTarget, bufB.PinTarget, stageScratch.PinTarget,
+			dst, bufA.PinTarget, bufB.PinTarget, stageScratch?.PinTarget,
 			kernel?.PinTarget, workA?.PinTarget, workB?.PinTarget);
-		ICacheable[] readOnly = inPlace ? [] : [src];
+		ICacheable[] readOnly = ReadOnlyPin(src, inPlace);
 
 		using (GpuScope.Begin(modified, readOnly))
 		{
 			LaunchAxis64(
-				gpu, bufA.View, src.GetBuffer().View, stageScratch.View,
+				gpu, bufA.View, src.GetBuffer().View, ViewOrDefault(stageScratch),
 				ViewOrDefault(kernel), ViewOrDefault(workA), ViewOrDefault(workB),
 				cols, rows, rowFactors, rowConv, inverse, inPlace: false);
 
 			LaunchTranspose64(gpu, bufB.View, bufA.View, rows, cols);
 
 			LaunchAxis64(
-				gpu, bufA.View, bufB.View, stageScratch.View,
+				gpu, bufA.View, bufB.View, ViewOrDefault(stageScratch),
 				ViewOrDefault(kernel), ViewOrDefault(workA), ViewOrDefault(workB),
 				rows, cols, colFactors, colConv, inverse, inPlace: false);
 
@@ -264,15 +303,84 @@ internal static class FourierGpuCore
 		GPU gpu, Vector? floatInput, VectorInt? intInput, Vector dstReal, Vector dstImag)
 	{
 		int total = dstReal.Length;
+		ICacheable realSrc = ResolveRealSourcePin(floatInput, intInput);
+
+		if (!dstReal.Is2D() && total >= 2 && (total & 1) == 0)
+		{
+			ExecuteFloat321DRealEvenPacked(gpu, realSrc, floatInput, intInput, dstReal, dstImag, total);
+			return;
+		}
+
 		ElementBufferPool<float> pool = BufferPools.For(gpu).Float;
 		using BufferEntity<float> srcR = pool.Rent(total);
 		using BufferEntity<float> srcI = pool.Rent(total);
 
-		ICacheable realSrc = floatInput is not null ? floatInput : intInput!;
 		if (dstReal.Is2D())
 			ExecuteFloat322DCore(gpu, realSrc, floatInput, intInput, null, null, srcR, srcI, dstReal, dstImag, null, dstReal.RowCount(), dstReal.Columns, inverse: false);
 		else
 			ExecuteFloat321DCore(gpu, realSrc, floatInput, intInput, null, null, srcR, srcI, dstReal, dstImag, null, total, inverse: false);
+	}
+
+	/// <summary>
+	/// Even-length 1D real-to-complex GPU FFT via N/2 complex packing + branchless Hermitian unpack [15].
+	/// </summary>
+	private static void ExecuteFloat321DRealEvenPacked(
+		GPU gpu, ICacheable realSrcPin, Vector? floatInput, VectorInt? intInput,
+		Vector dstReal, Vector dstImag, int n)
+	{
+		int half = n >> 1;
+		ElementBufferPool<float> pool = BufferPools.For(gpu).Float;
+		int[] factors = FftMath.Factorize(half);
+		int convLen = BluesteinConvLength(half, factors);
+		bool needsScratch = half > 1 && !IsSharedPow232(half) && convLen == 0;
+
+		using BufferEntity<float> packR = pool.Rent(half);
+		using BufferEntity<float> packI = pool.Rent(half);
+		using BufferEntity<float>? scratchR = RentIf(pool, needsScratch, half);
+		using BufferEntity<float>? scratchI = RentIf(pool, needsScratch, half);
+		using BufferEntity<float>? kernelR = RentIf(pool, convLen > 0, convLen);
+		using BufferEntity<float>? kernelI = RentIf(pool, convLen > 0, convLen);
+		using BufferEntity<float>? workAR = RentIf(pool, convLen > 0, convLen);
+		using BufferEntity<float>? workAI = RentIf(pool, convLen > 0, convLen);
+		using BufferEntity<float>? workBR = RentIf(pool, convLen > 0, convLen);
+		using BufferEntity<float>? workBI = RentIf(pool, convLen > 0, convLen);
+
+		ICacheable[] modified = CollectPins(
+			dstReal, dstImag, packR.PinTarget, packI.PinTarget,
+			scratchR?.PinTarget, scratchI?.PinTarget,
+			kernelR?.PinTarget, kernelI?.PinTarget,
+			workAR?.PinTarget, workAI?.PinTarget,
+			workBR?.PinTarget, workBI?.PinTarget);
+		ICacheable[] readOnly = [realSrcPin];
+
+		using (GpuScope.Begin(modified, readOnly))
+		{
+			if (intInput is not null)
+				gpu.fftRealIntPackEven(gpu.DefaultStream, half, packR.View, packI.View, intInput.GetBuffer().View);
+			else
+				gpu.fftRealFloatPackEven(gpu.DefaultStream, half, packR.View, packI.View, floatInput!.GetBuffer().View);
+
+			LaunchAxis32(
+				gpu, packR.View, packI.View, packR.View, packI.View,
+				ViewOrDefault(scratchR), ViewOrDefault(scratchI),
+				ViewOrDefault(kernelR), ViewOrDefault(kernelI),
+				ViewOrDefault(workAR), ViewOrDefault(workAI),
+				ViewOrDefault(workBR), ViewOrDefault(workBI),
+				half, batchCount: 1, factors, convLen, inverse: false, inPlace: true);
+
+			gpu.fftRealUnpackHermitian(
+				gpu.DefaultStream, half,
+				dstReal.GetBuffer().View, dstImag.GetBuffer().View,
+				packR.View, packI.View, half);
+			gpu.Synchronize();
+		}
+	}
+
+	private static ICacheable ResolveRealSourcePin(Vector? floatInput, VectorInt? intInput)
+	{
+		if (floatInput is not null)
+			return floatInput;
+		return intInput!;
 	}
 
 	private static void ExecuteFloat32SplitInverse(
@@ -294,7 +402,7 @@ internal static class FourierGpuCore
 		ElementBufferPool<float> pool = BufferPools.For(gpu).Float;
 		int[] factors = FftMath.Factorize(n);
 		int convLen = BluesteinConvLength(n, factors);
-		bool needsScratch = n > 1 && !IsSharedPow2(n) && convLen == 0;
+		bool needsScratch = n > 1 && !IsSharedPow232(n) && convLen == 0;
 
 		using BufferEntity<float>? scratchR = RentIf(pool, needsScratch, n);
 		using BufferEntity<float>? scratchI = RentIf(pool, needsScratch, n);
@@ -344,13 +452,15 @@ internal static class FourierGpuCore
 		int colConv = BluesteinConvLength(rows, colFactors);
 		int maxKernel = Math.Max(rowConv, colConv);
 		int maxBatchConv = Math.Max(checked(rows * rowConv), checked(cols * colConv));
+		bool needsScratch = (!IsSharedPow232(cols) && cols > 1 && rowConv == 0)
+			|| (!IsSharedPow232(rows) && rows > 1 && colConv == 0);
 
 		using BufferEntity<float> bufAR = pool.Rent(total);
 		using BufferEntity<float> bufAI = pool.Rent(total);
 		using BufferEntity<float> bufBR = pool.Rent(total);
 		using BufferEntity<float> bufBI = pool.Rent(total);
-		using BufferEntity<float> scratchR = pool.Rent(total);
-		using BufferEntity<float> scratchI = pool.Rent(total);
+		using BufferEntity<float>? scratchR = RentIf(pool, needsScratch, total);
+		using BufferEntity<float>? scratchI = RentIf(pool, needsScratch, total);
 		using BufferEntity<float>? kernelR = RentIf(pool, maxKernel > 0, maxKernel);
 		using BufferEntity<float>? kernelI = RentIf(pool, maxKernel > 0, maxKernel);
 		using BufferEntity<float>? workAR = RentIf(pool, maxBatchConv > 0, maxBatchConv);
@@ -358,11 +468,11 @@ internal static class FourierGpuCore
 		using BufferEntity<float>? workBR = RentIf(pool, maxBatchConv > 0, maxBatchConv);
 		using BufferEntity<float>? workBI = RentIf(pool, maxBatchConv > 0, maxBatchConv);
 
-		ICacheable dstImagPin = dstImagVec is not null ? dstImagVec : dstImagBuf!.PinTarget;
+		ICacheable dstImagPin = ResolvePin(dstImagVec, dstImagBuf);
 		ICacheable[] modified = CollectPins(
 			dstReal, dstImagPin, convertedR?.PinTarget, convertedI?.PinTarget,
 			bufAR.PinTarget, bufAI.PinTarget, bufBR.PinTarget, bufBI.PinTarget,
-			scratchR.PinTarget, scratchI.PinTarget, kernelR?.PinTarget, kernelI?.PinTarget,
+			scratchR?.PinTarget, scratchI?.PinTarget, kernelR?.PinTarget, kernelI?.PinTarget,
 			workAR?.PinTarget, workAI?.PinTarget, workBR?.PinTarget, workBI?.PinTarget);
 		ICacheable[] readOnly = CollectPins(realSrcPin, splitSrcR, splitSrcI);
 
@@ -371,7 +481,7 @@ internal static class FourierGpuCore
 			PrepareFloat32Input(gpu, total, floatInput, intInput, splitSrcR, splitSrcI, convertedR, convertedI, out ArrayView<float> inR, out ArrayView<float> inI);
 
 			LaunchAxis32(
-				gpu, bufAR.View, bufAI.View, inR, inI, scratchR.View, scratchI.View,
+				gpu, bufAR.View, bufAI.View, inR, inI, ViewOrDefault(scratchR), ViewOrDefault(scratchI),
 				ViewOrDefault(kernelR), ViewOrDefault(kernelI),
 				ViewOrDefault(workAR), ViewOrDefault(workAI), ViewOrDefault(workBR), ViewOrDefault(workBI),
 				cols, rows, rowFactors, rowConv, inverse, inPlace: false);
@@ -379,12 +489,12 @@ internal static class FourierGpuCore
 			LaunchTranspose32(gpu, bufBR.View, bufBI.View, bufAR.View, bufAI.View, rows, cols);
 
 			LaunchAxis32(
-				gpu, bufAR.View, bufAI.View, bufBR.View, bufBI.View, scratchR.View, scratchI.View,
+				gpu, bufAR.View, bufAI.View, bufBR.View, bufBI.View, ViewOrDefault(scratchR), ViewOrDefault(scratchI),
 				ViewOrDefault(kernelR), ViewOrDefault(kernelI),
 				ViewOrDefault(workAR), ViewOrDefault(workAI), ViewOrDefault(workBR), ViewOrDefault(workBI),
 				rows, cols, colFactors, colConv, inverse, inPlace: false);
 
-			ArrayView<float> outI = dstImagVec is not null ? dstImagVec.GetBuffer().View : dstImagBuf!.View;
+			ArrayView<float> outI = ResolveView(dstImagVec, dstImagBuf);
 			LaunchTranspose32(gpu, dstReal.GetBuffer().View, outI, bufAR.View, bufAI.View, cols, rows);
 			gpu.Synchronize();
 		}
@@ -433,11 +543,17 @@ internal static class FourierGpuCore
 
 		SpecializedValue<int> invSpec = InverseSpec(inverse);
 
-		if (IsSharedPow2(n))
+		if (IsSharedPow264(n))
 		{
 			int log2N = BitOperations.Log2((uint)n);
 			var config = new KernelConfig(batchCount, SharedPow2GroupSize(n), SharedMemoryConfig.RequestDynamic<Complex>(n));
 			gpu.fftComplex64SharedPow2(gpu.DefaultStream, config, dst, src, n, log2N, invSpec);
+			return;
+		}
+
+		if (IsBaileyPow264(n, batchCount))
+		{
+			LaunchBaileyPow264(gpu, dst, src, scratch, n, inverse, inPlace);
 			return;
 		}
 
@@ -447,19 +563,50 @@ internal static class FourierGpuCore
 			return;
 		}
 
-		// Bluestein chirp-Z computed on-device [17].
+		// Bluestein chirp-Z computed on-device [13].
 		int[] convFactors = FftMath.Factorize(convLen);
 		gpu.fftComplex64BluesteinInitKernel(gpu.DefaultStream, convLen, kernel, n, convLen, invSpec);
 		LaunchAxis64(gpu, kernel, kernel, workB, default, default, default, convLen, batchCount: 1, convFactors, 0, inverse: false, inPlace: true);
 
-		gpu.fftComplex64BluesteinChirpPad(gpu.DefaultStream, new Index2D(n, batchCount), workA, src, n, convLen, invSpec);
-		gpu.fftComplex64BluesteinZeroTail(gpu.DefaultStream, new Index2D(convLen - n, batchCount), workA, n, convLen);
+		gpu.fftComplex64BluesteinChirpPad(gpu.DefaultStream, new Index2D(convLen, batchCount), workA, src, n, convLen, invSpec);
 
 		LaunchAxis64(gpu, workA, workA, workB, default, default, default, convLen, batchCount, convFactors, 0, inverse: false, inPlace: true);
 		gpu.fftComplex64BluesteinMulIP(gpu.DefaultStream, new Index2D(convLen, batchCount), workA, kernel, convLen);
 		LaunchAxis64(gpu, workA, workA, workB, default, default, default, convLen, batchCount, convFactors, 0, inverse: true, inPlace: true);
 
 		gpu.fftComplex64BluesteinUnpad(gpu.DefaultStream, new Index2D(n, batchCount), dst, workA, n, convLen, invSpec);
+	}
+
+	private static void LaunchBaileyPow264(
+		GPU gpu, ArrayView<Complex> dst, ArrayView<Complex> src, ArrayView<Complex> scratch,
+		int n, bool inverse, bool inPlace)
+	{
+		int log2N = BitOperations.Log2((uint)n);
+		int log2N1 = log2N >> 1;
+		int log2N2 = log2N - log2N1;
+		int n1 = 1 << log2N1;
+		int n2 = 1 << log2N2;
+		SpecializedValue<int> invSpec = InverseSpec(inverse);
+
+		KernelConfig trN1N2 = TransposeConfig(n1, n2, out _);
+		KernelConfig trN2N1 = TransposeConfig(n2, n1, out _);
+		var fftN1Cfg = new KernelConfig(n2, SharedPow2GroupSize(n1), SharedMemoryConfig.RequestDynamic<Complex>(n1));
+		var fftN2Cfg = new KernelConfig(n1, SharedPow2GroupSize(n2), SharedMemoryConfig.RequestDynamic<Complex>(n2));
+
+		if (inPlace)
+		{
+			gpu.fftComplex64TransposeAligned(gpu.DefaultStream, trN1N2, scratch, src, n1, n2);
+			gpu.fftComplex64SharedPow2(gpu.DefaultStream, fftN1Cfg, dst, scratch, n1, log2N1, invSpec);
+		}
+		else
+		{
+			gpu.fftComplex64TransposeAligned(gpu.DefaultStream, trN1N2, dst, src, n1, n2);
+			gpu.fftComplex64SharedPow2(gpu.DefaultStream, fftN1Cfg, dst, dst, n1, log2N1, invSpec);
+		}
+
+		gpu.fftComplex64TwiddleTransposeAligned(gpu.DefaultStream, trN2N1, scratch, dst, n2, n1, invSpec);
+		gpu.fftComplex64SharedPow2(gpu.DefaultStream, fftN2Cfg, scratch, scratch, n2, log2N2, invSpec);
+		gpu.fftComplex64TransposeAligned(gpu.DefaultStream, trN1N2, dst, scratch, n1, n2);
 	}
 
 	private static void LaunchStockham64(
@@ -469,31 +616,33 @@ internal static class FourierGpuCore
 		int total = checked(n * batchCount);
 		int stages = factors.Length;
 		bool oddStages = (stages & 1) == 1;
-		SpecializedValue<int> invSpec = InverseSpec(inverse);
+		double invScale = 1.0 / n;
 
 		SelectInitialPingPong(src, dst, scratch, total, oddStages, inPlace, out ArrayView<Complex> curSrc, out ArrayView<Complex> curDst);
 
 		int m = 1;
+		double dirTwoPi = inverse ? (2.0 * Math.PI) : (-2.0 * Math.PI);
 		for (int s = 0; s < stages; s++)
 		{
 			int r = factors[s];
 			Index2D launch = new(n / r, batchCount);
+			ComputeStageDivisor(m, out ulong mMagic, out int mShift, out bool isPow2M);
+			double angleStep = dirTwoPi / (m * r);
+			bool isFinalInverse = inverse && s == stages - 1;
+			SpecializedValue<int> flags = StageFlags(inverse, m, isFinalInverse, isPow2M);
 
 			switch (r)
 			{
-				case 4: gpu.fftComplex64Radix4(gpu.DefaultStream, launch, curDst, curSrc, n, m, invSpec); break;
-				case 2: gpu.fftComplex64Radix2(gpu.DefaultStream, launch, curDst, curSrc, n, m, invSpec); break;
-				case 3: gpu.fftComplex64Radix3(gpu.DefaultStream, launch, curDst, curSrc, n, m, invSpec); break;
-				case 5: gpu.fftComplex64Radix5(gpu.DefaultStream, launch, curDst, curSrc, n, m, invSpec); break;
-				case 7: gpu.fftComplex64Radix7(gpu.DefaultStream, launch, curDst, curSrc, n, m, invSpec); break;
+				case 4: gpu.fftComplex64Radix4(gpu.DefaultStream, launch, curDst, curSrc, n, m, mMagic, mShift, angleStep, invScale, flags); break;
+				case 2: gpu.fftComplex64Radix2(gpu.DefaultStream, launch, curDst, curSrc, n, m, mMagic, mShift, angleStep, invScale, flags); break;
+				case 3: gpu.fftComplex64Radix3(gpu.DefaultStream, launch, curDst, curSrc, n, m, mMagic, mShift, angleStep, invScale, flags); break;
+				case 5: gpu.fftComplex64Radix5(gpu.DefaultStream, launch, curDst, curSrc, n, m, mMagic, mShift, angleStep, invScale, flags); break;
+				case 7: gpu.fftComplex64Radix7(gpu.DefaultStream, launch, curDst, curSrc, n, m, mMagic, mShift, angleStep, invScale, flags); break;
 			}
 
 			m *= r;
 			AdvancePingPong(ref curSrc, ref curDst, dst, scratch, s == 0 && !inPlace, oddStages);
 		}
-
-		if (inverse)
-			gpu.fftComplex64ScaleIP(gpu.DefaultStream, total, dst, 1.0 / n);
 	}
 
 	private static void LaunchAxis32(
@@ -517,11 +666,18 @@ internal static class FourierGpuCore
 
 		SpecializedValue<int> invSpec = InverseSpec(inverse);
 
-		if (IsSharedPow2(n))
+		if (IsSharedPow232(n))
 		{
 			int log2N = BitOperations.Log2((uint)n);
-			var config = new KernelConfig(batchCount, SharedPow2GroupSize(n), SharedMemoryConfig.RequestDynamic<float>(n * 2));
+			int paddedPlane = n + (n >> 5);
+			var config = new KernelConfig(batchCount, SharedPow2GroupSize(n), SharedMemoryConfig.RequestDynamic<float>(paddedPlane * 2));
 			gpu.fftFloat32SharedPow2(gpu.DefaultStream, config, dstR, dstI, srcR, srcI, n, log2N, invSpec);
+			return;
+		}
+
+		if (IsBaileyPow232(n, batchCount))
+		{
+			LaunchBaileyPow232(gpu, dstR, dstI, srcR, srcI, scratchR, scratchI, n, inverse, inPlace);
 			return;
 		}
 
@@ -531,19 +687,55 @@ internal static class FourierGpuCore
 			return;
 		}
 
-		// Bluestein chirp-Z computed on-device [17].
+		// Bluestein chirp-Z computed on-device [13].
 		int[] convFactors = FftMath.Factorize(convLen);
 		gpu.fftFloat32BluesteinInitKernel(gpu.DefaultStream, convLen, kernelR, kernelI, n, convLen, invSpec);
 		LaunchAxis32(gpu, kernelR, kernelI, kernelR, kernelI, workBR, workBI, default, default, default, default, default, default, convLen, batchCount: 1, convFactors, 0, inverse: false, inPlace: true);
 
-		gpu.fftFloat32BluesteinChirpPad(gpu.DefaultStream, new Index2D(n, batchCount), workAR, workAI, srcR, srcI, n, convLen, invSpec);
-		gpu.fftFloat32BluesteinZeroTail(gpu.DefaultStream, new Index2D(convLen - n, batchCount), workAR, workAI, n, convLen);
+		gpu.fftFloat32BluesteinChirpPad(gpu.DefaultStream, new Index2D(convLen, batchCount), workAR, workAI, srcR, srcI, n, convLen, invSpec);
 
 		LaunchAxis32(gpu, workAR, workAI, workAR, workAI, workBR, workBI, default, default, default, default, default, default, convLen, batchCount, convFactors, 0, inverse: false, inPlace: true);
 		gpu.fftFloat32BluesteinMulIP(gpu.DefaultStream, new Index2D(convLen, batchCount), workAR, workAI, kernelR, kernelI, convLen);
 		LaunchAxis32(gpu, workAR, workAI, workAR, workAI, workBR, workBI, default, default, default, default, default, default, convLen, batchCount, convFactors, 0, inverse: true, inPlace: true);
 
 		gpu.fftFloat32BluesteinUnpad(gpu.DefaultStream, new Index2D(n, batchCount), dstR, dstI, workAR, workAI, n, convLen, invSpec);
+	}
+
+	private static void LaunchBaileyPow232(
+		GPU gpu,
+		ArrayView<float> dstR, ArrayView<float> dstI,
+		ArrayView<float> srcR, ArrayView<float> srcI,
+		ArrayView<float> scratchR, ArrayView<float> scratchI,
+		int n, bool inverse, bool inPlace)
+	{
+		int log2N = BitOperations.Log2((uint)n);
+		int log2N1 = log2N >> 1;
+		int log2N2 = log2N - log2N1;
+		int n1 = 1 << log2N1;
+		int n2 = 1 << log2N2;
+		SpecializedValue<int> invSpec = InverseSpec(inverse);
+
+		KernelConfig trN1N2 = TransposeConfig(n1, n2, out _);
+		KernelConfig trN2N1 = TransposeConfig(n2, n1, out _);
+		int paddedN1 = n1 + (n1 >> 5);
+		int paddedN2 = n2 + (n2 >> 5);
+		var fftN1Cfg = new KernelConfig(n2, SharedPow2GroupSize(n1), SharedMemoryConfig.RequestDynamic<float>(paddedN1 * 2));
+		var fftN2Cfg = new KernelConfig(n1, SharedPow2GroupSize(n2), SharedMemoryConfig.RequestDynamic<float>(paddedN2 * 2));
+
+		if (inPlace)
+		{
+			gpu.fftFloat32TransposeAligned(gpu.DefaultStream, trN1N2, scratchR, scratchI, srcR, srcI, n1, n2);
+			gpu.fftFloat32SharedPow2(gpu.DefaultStream, fftN1Cfg, dstR, dstI, scratchR, scratchI, n1, log2N1, invSpec);
+		}
+		else
+		{
+			gpu.fftFloat32TransposeAligned(gpu.DefaultStream, trN1N2, dstR, dstI, srcR, srcI, n1, n2);
+			gpu.fftFloat32SharedPow2(gpu.DefaultStream, fftN1Cfg, dstR, dstI, dstR, dstI, n1, log2N1, invSpec);
+		}
+
+		gpu.fftFloat32TwiddleTransposeAligned(gpu.DefaultStream, trN2N1, scratchR, scratchI, dstR, dstI, n2, n1, invSpec);
+		gpu.fftFloat32SharedPow2(gpu.DefaultStream, fftN2Cfg, scratchR, scratchI, scratchR, scratchI, n2, log2N2, invSpec);
+		gpu.fftFloat32TransposeAligned(gpu.DefaultStream, trN1N2, dstR, dstI, scratchR, scratchI, n1, n2);
 	}
 
 	private static void LaunchStockham32(
@@ -555,7 +747,7 @@ internal static class FourierGpuCore
 		int total = checked(n * batchCount);
 		int stages = factors.Length;
 		bool oddStages = (stages & 1) == 1;
-		SpecializedValue<int> invSpec = InverseSpec(inverse);
+		float invScale = 1f / n;
 
 		SelectInitialPingPong(srcR, dstR, scratchR, total, oddStages, inPlace, out ArrayView<float> curSrcR, out ArrayView<float> curDstR);
 		SelectInitialPingPong(srcI, dstI, scratchI, total, oddStages, inPlace, out ArrayView<float> curSrcI, out ArrayView<float> curDstI);
@@ -565,14 +757,17 @@ internal static class FourierGpuCore
 		{
 			int r = factors[s];
 			Index2D launch = new(n / r, batchCount);
+			ComputeStageDivisor(m, out ulong mMagic, out int mShift, out bool isPow2M);
+			bool isFinalInverse = inverse && s == stages - 1;
+			SpecializedValue<int> flags = StageFlags(inverse, m, isFinalInverse, isPow2M);
 
 			switch (r)
 			{
-				case 4: gpu.fftFloat32Radix4(gpu.DefaultStream, launch, curDstR, curDstI, curSrcR, curSrcI, n, m, invSpec); break;
-				case 2: gpu.fftFloat32Radix2(gpu.DefaultStream, launch, curDstR, curDstI, curSrcR, curSrcI, n, m, invSpec); break;
-				case 3: gpu.fftFloat32Radix3(gpu.DefaultStream, launch, curDstR, curDstI, curSrcR, curSrcI, n, m, invSpec); break;
-				case 5: gpu.fftFloat32Radix5(gpu.DefaultStream, launch, curDstR, curDstI, curSrcR, curSrcI, n, m, invSpec); break;
-				case 7: gpu.fftFloat32Radix7(gpu.DefaultStream, launch, curDstR, curDstI, curSrcR, curSrcI, n, m, invSpec); break;
+				case 4: gpu.fftFloat32Radix4(gpu.DefaultStream, launch, curDstR, curDstI, curSrcR, curSrcI, n, m, mMagic, mShift, invScale, flags); break;
+				case 2: gpu.fftFloat32Radix2(gpu.DefaultStream, launch, curDstR, curDstI, curSrcR, curSrcI, n, m, mMagic, mShift, invScale, flags); break;
+				case 3: gpu.fftFloat32Radix3(gpu.DefaultStream, launch, curDstR, curDstI, curSrcR, curSrcI, n, m, mMagic, mShift, invScale, flags); break;
+				case 5: gpu.fftFloat32Radix5(gpu.DefaultStream, launch, curDstR, curDstI, curSrcR, curSrcI, n, m, mMagic, mShift, invScale, flags); break;
+				case 7: gpu.fftFloat32Radix7(gpu.DefaultStream, launch, curDstR, curDstI, curSrcR, curSrcI, n, m, mMagic, mShift, invScale, flags); break;
 			}
 
 			m *= r;
@@ -580,9 +775,6 @@ internal static class FourierGpuCore
 			AdvancePingPong(ref curSrcR, ref curDstR, dstR, scratchR, firstOutOfPlace, oddStages);
 			AdvancePingPong(ref curSrcI, ref curDstI, dstI, scratchI, firstOutOfPlace, oddStages);
 		}
-
-		if (inverse)
-			gpu.fftFloat32ScaleIP(gpu.DefaultStream, total, dstR, dstI, 1f / n);
 	}
 
 	private static void SelectInitialPingPong<T>(
@@ -665,6 +857,27 @@ internal static class FourierGpuCore
 		if (buffer is null)
 			return default;
 		return buffer.View;
+	}
+
+	private static ICacheable[] ReadOnlyPin(ICacheable src, bool inPlace)
+	{
+		if (inPlace)
+			return [];
+		return [src];
+	}
+
+	private static ICacheable ResolvePin(Vector? vec, BufferEntity<float>? buf)
+	{
+		if (vec is not null)
+			return vec;
+		return buf!.PinTarget;
+	}
+
+	private static ArrayView<float> ResolveView(Vector? vec, BufferEntity<float>? buf)
+	{
+		if (vec is not null)
+			return vec.GetBuffer().View;
+		return buf!.View;
 	}
 
 	private static ICacheable[] CollectPins(params ICacheable?[] candidates)

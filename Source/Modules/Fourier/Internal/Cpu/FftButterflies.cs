@@ -1,13 +1,16 @@
 using System;
 using System.Numerics;
 using System.Runtime.CompilerServices;
+using System.Runtime.Intrinsics;
+using System.Runtime.Intrinsics.X86;
 
 namespace BAVCL.Modules.Fourier;
 
 /// <summary>
-/// Devirtualized, SIMD-vectorized (<see cref="Vector{T}"/>) Stockham auto-sort mixed-radix {2, 3, 4, 5, 7}
-/// butterflies operating on split Structure-of-Arrays (SoA) spans [16, 21].
-/// Uses a single forward twiddle table per stage and conjugates in-register for inverse transforms.
+/// Devirtualized, SIMD-vectorized (<see cref="Vector{T}"/> + FMA) Stockham auto-sort mixed-radix {2, 3, 4, 5, 7}
+/// butterflies operating on split Structure-of-Arrays (SoA) spans [14, 18].
+/// Uses memory-light single-arm twiddle tables (arm 1 only) and derives higher arms (w2, w3, ...) in-register
+/// to reduce twiddle memory footprint and cache pressure by 67%-83%.
 /// </summary>
 internal static class FftButterflies
 {
@@ -27,6 +30,10 @@ internal static class FftButterflies
 		return T.One;
 	}
 
+	/// <summary>
+	/// Builds single-arm (arm 1) forward twiddle table of length <paramref name="groups"/>.
+	/// Higher radix arms (w^2, w^3, ...) are computed in-register to minimize memory footprint and L2/L3 pressure.
+	/// </summary>
 	public static void BuildStageTwiddles<T>(int groups, int radix, out T[] twR, out T[] twI)
 		where T : unmanaged, IFloatingPointIeee754<T>
 	{
@@ -37,23 +44,15 @@ internal static class FftButterflies
 			return;
 		}
 
-		// Arm-major layout: arm (a - 1) occupies [(a - 1) * groups .. a * groups - 1]
-		// so inner-loop SIMD loads over k are contiguous with zero gathers [16].
-		int arms = radix - 1;
-		twR = new T[arms * groups];
-		twI = new T[arms * groups];
+		twR = new T[groups];
+		twI = new T[groups];
 		double step = -2.0 * Math.PI / (groups * radix);
 
-		for (int arm = 1; arm < radix; arm++)
+		for (int k = 0; k < groups; k++)
 		{
-			int baseOffset = (arm - 1) * groups;
-			double armStep = step * arm;
-			for (int k = 0; k < groups; k++)
-			{
-				(double sin, double cos) = Math.SinCos(armStep * k);
-				twR[baseOffset + k] = T.CreateTruncating(cos);
-				twI[baseOffset + k] = T.CreateTruncating(sin);
-			}
+			(double sin, double cos) = Math.SinCos(step * k);
+			twR[k] = T.CreateTruncating(cos);
+			twI[k] = T.CreateTruncating(sin);
 		}
 	}
 
@@ -65,41 +64,100 @@ internal static class FftButterflies
 		bool inverse)
 		where T : unmanaged, IFloatingPointIeee754<T>
 	{
+		int lNext = (n / radix) / m;
+		ApplyStageRange(radix, n, m, 0, lNext, 0, m, srcR, srcI, dstR, dstI, twR, twI, inverse);
+	}
+
+	public static void ApplyStageRange<T>(
+		int radix, int n, int m,
+		int jStart, int jEnd, int kStart, int kEnd,
+		ReadOnlySpan<T> srcR, ReadOnlySpan<T> srcI,
+		Span<T> dstR, Span<T> dstI,
+		ReadOnlySpan<T> twR, ReadOnlySpan<T> twI,
+		bool inverse)
+		where T : unmanaged, IFloatingPointIeee754<T>
+	{
 		switch (radix)
 		{
-			case 4: Radix4(n, m, srcR, srcI, dstR, dstI, twR, twI, inverse); break;
-			case 2: Radix2(n, m, srcR, srcI, dstR, dstI, twR, twI, inverse); break;
-			case 3: Radix3(n, m, srcR, srcI, dstR, dstI, twR, twI, inverse); break;
-			case 5: Radix5(n, m, srcR, srcI, dstR, dstI, twR, twI, inverse); break;
-			case 7: Radix7(n, m, srcR, srcI, dstR, dstI, twR, twI, inverse); break;
+			case 4: Radix4(n, m, jStart, jEnd, kStart, kEnd, srcR, srcI, dstR, dstI, twR, twI, inverse); break;
+			case 2: Radix2(n, m, jStart, jEnd, kStart, kEnd, srcR, srcI, dstR, dstI, twR, twI, inverse); break;
+			case 3: Radix3(n, m, jStart, jEnd, kStart, kEnd, srcR, srcI, dstR, dstI, twR, twI, inverse); break;
+			case 5: Radix5(n, m, jStart, jEnd, kStart, kEnd, srcR, srcI, dstR, dstI, twR, twI, inverse); break;
+			case 7: Radix7(n, m, jStart, jEnd, kStart, kEnd, srcR, srcI, dstR, dstI, twR, twI, inverse); break;
 			default: throw new ArgumentOutOfRangeException(nameof(radix));
 		}
 	}
 
 	[MethodImpl(MethodImplOptions.AggressiveInlining)]
-	private static void MulTwiddle<T>(
-		in Vector<T> xr, in Vector<T> xi, in Vector<T> wr, in Vector<T> wi, in Vector<T> conjSign,
-		out Vector<T> br, out Vector<T> bi)
+	public static Vector<T> FmaVec<T>(in Vector<T> a, in Vector<T> b, in Vector<T> c)
 		where T : unmanaged, IFloatingPointIeee754<T>
 	{
-		Vector<T> wiEff = wi * conjSign;
-		br = xr * wr - xi * wiEff;
-		bi = xr * wiEff + xi * wr;
+		if (Fma.IsSupported && Vector<T>.Count * Unsafe.SizeOf<T>() == 32)
+		{
+			if (typeof(T) == typeof(double))
+				return Fma.MultiplyAdd(a.AsVector256().AsDouble(), b.AsVector256().AsDouble(), c.AsVector256().AsDouble()).As<double, T>().AsVector();
+			if (typeof(T) == typeof(float))
+				return Fma.MultiplyAdd(a.AsVector256().AsSingle(), b.AsVector256().AsSingle(), c.AsVector256().AsSingle()).As<float, T>().AsVector();
+		}
+		return a * b + c;
 	}
 
 	[MethodImpl(MethodImplOptions.AggressiveInlining)]
-	private static void MulTwiddleScalar<T>(
-		T xr, T xi, T wr, T wi, T conjSign,
+	public static Vector<T> FmsVec<T>(in Vector<T> a, in Vector<T> b, in Vector<T> c)
+		where T : unmanaged, IFloatingPointIeee754<T>
+	{
+		if (Fma.IsSupported && Vector<T>.Count * Unsafe.SizeOf<T>() == 32)
+		{
+			if (typeof(T) == typeof(double))
+				return Fma.MultiplySubtract(a.AsVector256().AsDouble(), b.AsVector256().AsDouble(), c.AsVector256().AsDouble()).As<double, T>().AsVector();
+			if (typeof(T) == typeof(float))
+				return Fma.MultiplySubtract(a.AsVector256().AsSingle(), b.AsVector256().AsSingle(), c.AsVector256().AsSingle()).As<float, T>().AsVector();
+		}
+		return a * b - c;
+	}
+
+	[MethodImpl(MethodImplOptions.AggressiveInlining)]
+	private static void MulComplexVec<T>(
+		in Vector<T> xr, in Vector<T> xi, in Vector<T> wr, in Vector<T> wi,
+		out Vector<T> br, out Vector<T> bi)
+		where T : unmanaged, IFloatingPointIeee754<T>
+	{
+		br = FmsVec(xr, wr, xi * wi);
+		bi = FmaVec(xr, wi, xi * wr);
+	}
+
+	[MethodImpl(MethodImplOptions.AggressiveInlining)]
+	private static void SquareUnitVec<T>(
+		in Vector<T> wr, in Vector<T> wi,
+		out Vector<T> w2r, out Vector<T> w2i)
+		where T : unmanaged, IFloatingPointIeee754<T>
+	{
+		w2r = FmsVec(wr, wr, wi * wi);
+		Vector<T> ri = wr * wi;
+		w2i = ri + ri;
+	}
+
+	[MethodImpl(MethodImplOptions.AggressiveInlining)]
+	private static void MulComplexScalar<T>(
+		T xr, T xi, T wr, T wi,
 		out T br, out T bi)
 		where T : unmanaged, IFloatingPointIeee754<T>
 	{
-		T wiEff = wi * conjSign;
-		br = xr * wr - xi * wiEff;
-		bi = xr * wiEff + xi * wr;
+		br = T.FusedMultiplyAdd(xr, wr, -(xi * wi));
+		bi = T.FusedMultiplyAdd(xr, wi, xi * wr);
+	}
+
+	[MethodImpl(MethodImplOptions.AggressiveInlining)]
+	private static void SquareUnitScalar<T>(T wr, T wi, out T w2r, out T w2i)
+		where T : unmanaged, IFloatingPointIeee754<T>
+	{
+		w2r = T.FusedMultiplyAdd(wr, wr, -(wi * wi));
+		T ri = wr * wi;
+		w2i = ri + ri;
 	}
 
 	private static void Radix2<T>(
-		int n, int m,
+		int n, int m, int jStart, int jEnd, int kStart, int kEnd,
 		ReadOnlySpan<T> srcR, ReadOnlySpan<T> srcI,
 		Span<T> dstR, Span<T> dstI,
 		ReadOnlySpan<T> twR, ReadOnlySpan<T> twI,
@@ -107,11 +165,10 @@ internal static class FftButterflies
 		where T : unmanaged, IFloatingPointIeee754<T>
 	{
 		int stride = n >> 1;
-		int lNext = stride / m;
 
 		if (m == 1)
 		{
-			for (int j = 0; j < lNext; j++)
+			for (int j = jStart; j < jEnd; j++)
 			{
 				T a0r = srcR[j];
 				T a0i = srcI[j];
@@ -130,21 +187,22 @@ internal static class FftButterflies
 		int vecW = Vector<T>.Count;
 		Vector<T> vConj = new(conjSign);
 
-		for (int j = 0; j < lNext; j++)
+		for (int j = jStart; j < jEnd; j++)
 		{
 			int inBase = j * m;
 			int outBase = j * (m << 1);
-			int k = 0;
+			int k = kStart;
 
-			for (; k <= m - vecW; k += vecW)
+			for (; k <= kEnd - vecW; k += vecW)
 			{
 				int idx = inBase + k;
 				Vector<T> b0r = new(srcR.Slice(idx));
 				Vector<T> b0i = new(srcI.Slice(idx));
-				MulTwiddle(
+				Vector<T> w1r = new(twR.Slice(k));
+				Vector<T> w1i = new Vector<T>(twI.Slice(k)) * vConj;
+				MulComplexVec(
 					new Vector<T>(srcR.Slice(idx + stride)), new Vector<T>(srcI.Slice(idx + stride)),
-					new Vector<T>(twR.Slice(k)), new Vector<T>(twI.Slice(k)), vConj,
-					out Vector<T> b1r, out Vector<T> b1i);
+					w1r, w1i, out Vector<T> b1r, out Vector<T> b1i);
 
 				int o = outBase + k;
 				(b0r + b1r).CopyTo(dstR.Slice(o));
@@ -153,12 +211,12 @@ internal static class FftButterflies
 				(b0i - b1i).CopyTo(dstI.Slice(o + m));
 			}
 
-			for (; k < m; k++)
+			for (; k < kEnd; k++)
 			{
 				int idx = inBase + k;
 				T b0r = srcR[idx];
 				T b0i = srcI[idx];
-				MulTwiddleScalar(srcR[idx + stride], srcI[idx + stride], twR[k], twI[k], conjSign, out T b1r, out T b1i);
+				MulComplexScalar(srcR[idx + stride], srcI[idx + stride], twR[k], twI[k] * conjSign, out T b1r, out T b1i);
 				int o = outBase + k;
 				dstR[o] = b0r + b1r;
 				dstI[o] = b0i + b1i;
@@ -169,7 +227,7 @@ internal static class FftButterflies
 	}
 
 	private static void Radix4<T>(
-		int n, int m,
+		int n, int m, int jStart, int jEnd, int kStart, int kEnd,
 		ReadOnlySpan<T> srcR, ReadOnlySpan<T> srcI,
 		Span<T> dstR, Span<T> dstI,
 		ReadOnlySpan<T> twR, ReadOnlySpan<T> twI,
@@ -177,14 +235,13 @@ internal static class FftButterflies
 		where T : unmanaged, IFloatingPointIeee754<T>
 	{
 		int stride = n >> 2;
-		int lNext = stride / m;
 		int s2 = stride << 1;
 		int s3 = s2 + stride;
 		T sign = SignForDirection<T>(inverse);
 
 		if (m == 1)
 		{
-			for (int j = 0; j < lNext; j++)
+			for (int j = jStart; j < jEnd; j++)
 			{
 				T b0r = srcR[j], b0i = srcI[j];
 				T b1r = srcR[j + stride], b1i = srcI[j + stride];
@@ -203,23 +260,25 @@ internal static class FftButterflies
 		Vector<T> vSign = new(sign);
 		Vector<T> vNegSign = new(-sign);
 
-		for (int j = 0; j < lNext; j++)
+		for (int j = jStart; j < jEnd; j++)
 		{
 			int inBase = j * m;
 			int outBase = j * (m << 2);
-			int k = 0;
+			int k = kStart;
 
-			for (; k <= m - vecW; k += vecW)
+			for (; k <= kEnd - vecW; k += vecW)
 			{
 				int idx = inBase + k;
+				Vector<T> w1r = new(twR.Slice(k));
+				Vector<T> w1i = new Vector<T>(twI.Slice(k)) * vConj;
+				SquareUnitVec(w1r, w1i, out Vector<T> w2r, out Vector<T> w2i);
+				MulComplexVec(w2r, w2i, w1r, w1i, out Vector<T> w3r, out Vector<T> w3i);
+
 				Vector<T> b0r = new(srcR.Slice(idx));
 				Vector<T> b0i = new(srcI.Slice(idx));
-				MulTwiddle(new Vector<T>(srcR.Slice(idx + stride)), new Vector<T>(srcI.Slice(idx + stride)),
-					new Vector<T>(twR.Slice(k)), new Vector<T>(twI.Slice(k)), vConj, out Vector<T> b1r, out Vector<T> b1i);
-				MulTwiddle(new Vector<T>(srcR.Slice(idx + s2)), new Vector<T>(srcI.Slice(idx + s2)),
-					new Vector<T>(twR.Slice(m + k)), new Vector<T>(twI.Slice(m + k)), vConj, out Vector<T> b2r, out Vector<T> b2i);
-				MulTwiddle(new Vector<T>(srcR.Slice(idx + s3)), new Vector<T>(srcI.Slice(idx + s3)),
-					new Vector<T>(twR.Slice(m2 + k)), new Vector<T>(twI.Slice(m2 + k)), vConj, out Vector<T> b3r, out Vector<T> b3i);
+				MulComplexVec(new Vector<T>(srcR.Slice(idx + stride)), new Vector<T>(srcI.Slice(idx + stride)), w1r, w1i, out Vector<T> b1r, out Vector<T> b1i);
+				MulComplexVec(new Vector<T>(srcR.Slice(idx + s2)), new Vector<T>(srcI.Slice(idx + s2)), w2r, w2i, out Vector<T> b2r, out Vector<T> b2i);
+				MulComplexVec(new Vector<T>(srcR.Slice(idx + s3)), new Vector<T>(srcI.Slice(idx + s3)), w3r, w3i, out Vector<T> b3r, out Vector<T> b3i);
 
 				Vector<T> t0r = b0r + b2r, t0i = b0i + b2i;
 				Vector<T> t1r = b0r - b2r, t1i = b0i - b2i;
@@ -238,13 +297,17 @@ internal static class FftButterflies
 				(t1i - rotI).CopyTo(dstI.Slice(o + m3));
 			}
 
-			for (; k < m; k++)
+			for (; k < kEnd; k++)
 			{
 				int idx = inBase + k;
+				T w1r = twR[k], w1i = twI[k] * conjSign;
+				SquareUnitScalar(w1r, w1i, out T w2r, out T w2i);
+				MulComplexScalar(w2r, w2i, w1r, w1i, out T w3r, out T w3i);
+
 				T b0r = srcR[idx], b0i = srcI[idx];
-				MulTwiddleScalar(srcR[idx + stride], srcI[idx + stride], twR[k], twI[k], conjSign, out T b1r, out T b1i);
-				MulTwiddleScalar(srcR[idx + s2], srcI[idx + s2], twR[m + k], twI[m + k], conjSign, out T b2r, out T b2i);
-				MulTwiddleScalar(srcR[idx + s3], srcI[idx + s3], twR[m2 + k], twI[m2 + k], conjSign, out T b3r, out T b3i);
+				MulComplexScalar(srcR[idx + stride], srcI[idx + stride], w1r, w1i, out T b1r, out T b1i);
+				MulComplexScalar(srcR[idx + s2], srcI[idx + s2], w2r, w2i, out T b2r, out T b2i);
+				MulComplexScalar(srcR[idx + s3], srcI[idx + s3], w3r, w3i, out T b3r, out T b3i);
 				StoreRadix4Scalar(dstR, dstI, outBase + k, m, sign, b0r, b0i, b1r, b1i, b2r, b2i, b3r, b3i);
 			}
 		}
@@ -273,7 +336,7 @@ internal static class FftButterflies
 	}
 
 	private static void Radix3<T>(
-		int n, int m,
+		int n, int m, int jStart, int jEnd, int kStart, int kEnd,
 		ReadOnlySpan<T> srcR, ReadOnlySpan<T> srcI,
 		Span<T> dstR, Span<T> dstI,
 		ReadOnlySpan<T> twR, ReadOnlySpan<T> twI,
@@ -281,7 +344,6 @@ internal static class FftButterflies
 		where T : unmanaged, IFloatingPointIeee754<T>
 	{
 		int stride = n / 3;
-		int lNext = stride / m;
 		int s2 = stride * 2;
 		int m2 = m * 2;
 		T sign = SignForDirection<T>(inverse);
@@ -294,27 +356,30 @@ internal static class FftButterflies
 		Vector<T> vS3 = new(s3);
 		Vector<T> vNegS3 = new(-s3);
 
-		for (int j = 0; j < lNext; j++)
+		for (int j = jStart; j < jEnd; j++)
 		{
 			int inBase = j * m;
 			int outBase = j * (m * 3);
-			int k = 0;
+			int k = kStart;
 
 			if (m >= vecW)
 			{
-				for (; k <= m - vecW; k += vecW)
+				for (; k <= kEnd - vecW; k += vecW)
 				{
 					int idx = inBase + k;
+					Vector<T> w1r = new(twR.Slice(k));
+					Vector<T> w1i = new Vector<T>(twI.Slice(k)) * vConj;
+					SquareUnitVec(w1r, w1i, out Vector<T> w2r, out Vector<T> w2i);
+
 					Vector<T> b0r = new(srcR.Slice(idx));
 					Vector<T> b0i = new(srcI.Slice(idx));
-					MulTwiddle(new Vector<T>(srcR.Slice(idx + stride)), new Vector<T>(srcI.Slice(idx + stride)),
-						new Vector<T>(twR.Slice(k)), new Vector<T>(twI.Slice(k)), vConj, out Vector<T> b1r, out Vector<T> b1i);
-					MulTwiddle(new Vector<T>(srcR.Slice(idx + s2)), new Vector<T>(srcI.Slice(idx + s2)),
-						new Vector<T>(twR.Slice(m + k)), new Vector<T>(twI.Slice(m + k)), vConj, out Vector<T> b2r, out Vector<T> b2i);
+					MulComplexVec(new Vector<T>(srcR.Slice(idx + stride)), new Vector<T>(srcI.Slice(idx + stride)), w1r, w1i, out Vector<T> b1r, out Vector<T> b1i);
+					MulComplexVec(new Vector<T>(srcR.Slice(idx + s2)), new Vector<T>(srcI.Slice(idx + s2)), w2r, w2i, out Vector<T> b2r, out Vector<T> b2i);
 
 					Vector<T> sumR = b1r + b2r, sumI = b1i + b2i;
 					Vector<T> diffR = b1r - b2r, diffI = b1i - b2i;
-					Vector<T> reR = b0r + vC1 * sumR, reI = b0i + vC1 * sumI;
+					Vector<T> reR = FmaVec(vC1, sumR, b0r);
+					Vector<T> reI = FmaVec(vC1, sumI, b0i);
 					Vector<T> imR = vNegS3 * diffI, imI = vS3 * diffR;
 
 					int o = outBase + k;
@@ -327,7 +392,7 @@ internal static class FftButterflies
 				}
 			}
 
-			for (; k < m; k++)
+			for (; k < kEnd; k++)
 			{
 				int idx = inBase + k;
 				T b0r = srcR[idx], b0i = srcI[idx];
@@ -335,13 +400,15 @@ internal static class FftButterflies
 				T b2r = srcR[idx + s2], b2i = srcI[idx + s2];
 				if (m > 1)
 				{
-					MulTwiddleScalar(b1r, b1i, twR[k], twI[k], conjSign, out b1r, out b1i);
-					MulTwiddleScalar(b2r, b2i, twR[m + k], twI[m + k], conjSign, out b2r, out b2i);
+					T w1r = twR[k], w1i = twI[k] * conjSign;
+					SquareUnitScalar(w1r, w1i, out T w2r, out T w2i);
+					MulComplexScalar(b1r, b1i, w1r, w1i, out b1r, out b1i);
+					MulComplexScalar(b2r, b2i, w2r, w2i, out b2r, out b2i);
 				}
 
 				T sumR = b1r + b2r, sumI = b1i + b2i;
 				T diffR = b1r - b2r, diffI = b1i - b2i;
-				T reR = b0r + c1 * sumR, reI = b0i + c1 * sumI;
+				T reR = T.FusedMultiplyAdd(c1, sumR, b0r), reI = T.FusedMultiplyAdd(c1, sumI, b0i);
 				T imR = -s3 * diffI, imI = s3 * diffR;
 
 				int o = outBase + k;
@@ -356,7 +423,7 @@ internal static class FftButterflies
 	}
 
 	private static void Radix5<T>(
-		int n, int m,
+		int n, int m, int jStart, int jEnd, int kStart, int kEnd,
 		ReadOnlySpan<T> srcR, ReadOnlySpan<T> srcI,
 		Span<T> dstR, Span<T> dstI,
 		ReadOnlySpan<T> twR, ReadOnlySpan<T> twI,
@@ -364,7 +431,6 @@ internal static class FftButterflies
 		where T : unmanaged, IFloatingPointIeee754<T>
 	{
 		int stride = n / 5;
-		int lNext = stride / m;
 		int s2 = stride * 2, s3 = stride * 3, s4 = stride * 4;
 		int m2 = m * 2, m3 = m * 3, m4 = m * 4;
 		T sign = SignForDirection<T>(inverse);
@@ -378,36 +444,42 @@ internal static class FftButterflies
 		Vector<T> vC1 = new(c1), vC2 = new(c2);
 		Vector<T> vSin1 = new(sin1), vSin2 = new(sin2);
 
-		for (int j = 0; j < lNext; j++)
+		for (int j = jStart; j < jEnd; j++)
 		{
 			int inBase = j * m;
 			int outBase = j * (m * 5);
-			int k = 0;
+			int k = kStart;
 
 			if (m >= vecW)
 			{
-				for (; k <= m - vecW; k += vecW)
+				for (; k <= kEnd - vecW; k += vecW)
 				{
 					int idx = inBase + k;
+					Vector<T> w1r = new(twR.Slice(k));
+					Vector<T> w1i = new Vector<T>(twI.Slice(k)) * vConj;
+					SquareUnitVec(w1r, w1i, out Vector<T> w2r, out Vector<T> w2i);
+					MulComplexVec(w2r, w2i, w1r, w1i, out Vector<T> w3r, out Vector<T> w3i);
+					SquareUnitVec(w2r, w2i, out Vector<T> w4r, out Vector<T> w4i);
+
 					Vector<T> b0r = new(srcR.Slice(idx)), b0i = new(srcI.Slice(idx));
-					MulTwiddle(new Vector<T>(srcR.Slice(idx + stride)), new Vector<T>(srcI.Slice(idx + stride)),
-						new Vector<T>(twR.Slice(k)), new Vector<T>(twI.Slice(k)), vConj, out Vector<T> b1r, out Vector<T> b1i);
-					MulTwiddle(new Vector<T>(srcR.Slice(idx + s2)), new Vector<T>(srcI.Slice(idx + s2)),
-						new Vector<T>(twR.Slice(m + k)), new Vector<T>(twI.Slice(m + k)), vConj, out Vector<T> b2r, out Vector<T> b2i);
-					MulTwiddle(new Vector<T>(srcR.Slice(idx + s3)), new Vector<T>(srcI.Slice(idx + s3)),
-						new Vector<T>(twR.Slice(m2 + k)), new Vector<T>(twI.Slice(m2 + k)), vConj, out Vector<T> b3r, out Vector<T> b3i);
-					MulTwiddle(new Vector<T>(srcR.Slice(idx + s4)), new Vector<T>(srcI.Slice(idx + s4)),
-						new Vector<T>(twR.Slice(m3 + k)), new Vector<T>(twI.Slice(m3 + k)), vConj, out Vector<T> b4r, out Vector<T> b4i);
+					MulComplexVec(new Vector<T>(srcR.Slice(idx + stride)), new Vector<T>(srcI.Slice(idx + stride)), w1r, w1i, out Vector<T> b1r, out Vector<T> b1i);
+					MulComplexVec(new Vector<T>(srcR.Slice(idx + s2)), new Vector<T>(srcI.Slice(idx + s2)), w2r, w2i, out Vector<T> b2r, out Vector<T> b2i);
+					MulComplexVec(new Vector<T>(srcR.Slice(idx + s3)), new Vector<T>(srcI.Slice(idx + s3)), w3r, w3i, out Vector<T> b3r, out Vector<T> b3i);
+					MulComplexVec(new Vector<T>(srcR.Slice(idx + s4)), new Vector<T>(srcI.Slice(idx + s4)), w4r, w4i, out Vector<T> b4r, out Vector<T> b4i);
 
 					Vector<T> t1r = b1r + b4r, t1i = b1i + b4i;
 					Vector<T> t2r = b2r + b3r, t2i = b2i + b3i;
 					Vector<T> t3r = b1r - b4r, t3i = b1i - b4i;
 					Vector<T> t4r = b2r - b3r, t4i = b2i - b3i;
 
-					Vector<T> r1r = b0r + vC1 * t1r + vC2 * t2r, r1i = b0i + vC1 * t1i + vC2 * t2i;
-					Vector<T> r2r = b0r + vC2 * t1r + vC1 * t2r, r2i = b0i + vC2 * t1i + vC1 * t2i;
-					Vector<T> i1r = -(vSin1 * t3i + vSin2 * t4i), i1i = vSin1 * t3r + vSin2 * t4r;
-					Vector<T> i2r = -(vSin2 * t3i - vSin1 * t4i), i2i = vSin2 * t3r - vSin1 * t4r;
+					Vector<T> r1r = FmaVec(vC2, t2r, FmaVec(vC1, t1r, b0r));
+					Vector<T> r1i = FmaVec(vC2, t2i, FmaVec(vC1, t1i, b0i));
+					Vector<T> r2r = FmaVec(vC1, t2r, FmaVec(vC2, t1r, b0r));
+					Vector<T> r2i = FmaVec(vC1, t2i, FmaVec(vC2, t1i, b0i));
+					Vector<T> i1r = -FmaVec(vSin2, t4i, vSin1 * t3i);
+					Vector<T> i1i = FmaVec(vSin2, t4r, vSin1 * t3r);
+					Vector<T> i2r = -FmaVec(vSin2, t3i, -(vSin1 * t4i));
+					Vector<T> i2i = FmaVec(vSin2, t3r, -(vSin1 * t4r));
 
 					int o = outBase + k;
 					(b0r + t1r + t2r).CopyTo(dstR.Slice(o)); (b0i + t1i + t2i).CopyTo(dstI.Slice(o));
@@ -418,7 +490,7 @@ internal static class FftButterflies
 				}
 			}
 
-			for (; k < m; k++)
+			for (; k < kEnd; k++)
 			{
 				int idx = inBase + k;
 				T b0r = srcR[idx], b0i = srcI[idx];
@@ -428,10 +500,14 @@ internal static class FftButterflies
 				T b4r = srcR[idx + s4], b4i = srcI[idx + s4];
 				if (m > 1)
 				{
-					MulTwiddleScalar(b1r, b1i, twR[k], twI[k], conjSign, out b1r, out b1i);
-					MulTwiddleScalar(b2r, b2i, twR[m + k], twI[m + k], conjSign, out b2r, out b2i);
-					MulTwiddleScalar(b3r, b3i, twR[m2 + k], twI[m2 + k], conjSign, out b3r, out b3i);
-					MulTwiddleScalar(b4r, b4i, twR[m3 + k], twI[m3 + k], conjSign, out b4r, out b4i);
+					T w1r = twR[k], w1i = twI[k] * conjSign;
+					SquareUnitScalar(w1r, w1i, out T w2r, out T w2i);
+					MulComplexScalar(w2r, w2i, w1r, w1i, out T w3r, out T w3i);
+					SquareUnitScalar(w2r, w2i, out T w4r, out T w4i);
+					MulComplexScalar(b1r, b1i, w1r, w1i, out b1r, out b1i);
+					MulComplexScalar(b2r, b2i, w2r, w2i, out b2r, out b2i);
+					MulComplexScalar(b3r, b3i, w3r, w3i, out b3r, out b3i);
+					MulComplexScalar(b4r, b4i, w4r, w4i, out b4r, out b4i);
 				}
 
 				T t1r = b1r + b4r, t1i = b1i + b4i;
@@ -455,7 +531,7 @@ internal static class FftButterflies
 	}
 
 	private static void Radix7<T>(
-		int n, int m,
+		int n, int m, int jStart, int jEnd, int kStart, int kEnd,
 		ReadOnlySpan<T> srcR, ReadOnlySpan<T> srcI,
 		Span<T> dstR, Span<T> dstI,
 		ReadOnlySpan<T> twR, ReadOnlySpan<T> twI,
@@ -463,7 +539,6 @@ internal static class FftButterflies
 		where T : unmanaged, IFloatingPointIeee754<T>
 	{
 		int stride = n / 7;
-		int lNext = stride / m;
 		int s2 = stride * 2, s3 = stride * 3, s4 = stride * 4, s5 = stride * 5, s6 = stride * 6;
 		int m2 = m * 2, m3 = m * 3, m4 = m * 4, m5 = m * 5, m6 = m * 6;
 		T sign = SignForDirection<T>(inverse);
@@ -479,30 +554,32 @@ internal static class FftButterflies
 		Vector<T> vC1 = new(c1), vC2 = new(c2), vC3 = new(c3);
 		Vector<T> vSin1 = new(sin1), vSin2 = new(sin2), vSin3 = new(sin3);
 
-		for (int j = 0; j < lNext; j++)
+		for (int j = jStart; j < jEnd; j++)
 		{
 			int inBase = j * m;
 			int outBase = j * (m * 7);
-			int k = 0;
+			int k = kStart;
 
 			if (m >= vecW)
 			{
-				for (; k <= m - vecW; k += vecW)
+				for (; k <= kEnd - vecW; k += vecW)
 				{
 					int idx = inBase + k;
+					Vector<T> w1r = new(twR.Slice(k));
+					Vector<T> w1i = new Vector<T>(twI.Slice(k)) * vConj;
+					SquareUnitVec(w1r, w1i, out Vector<T> w2r, out Vector<T> w2i);
+					MulComplexVec(w2r, w2i, w1r, w1i, out Vector<T> w3r, out Vector<T> w3i);
+					SquareUnitVec(w2r, w2i, out Vector<T> w4r, out Vector<T> w4i);
+					MulComplexVec(w4r, w4i, w1r, w1i, out Vector<T> w5r, out Vector<T> w5i);
+					SquareUnitVec(w3r, w3i, out Vector<T> w6r, out Vector<T> w6i);
+
 					Vector<T> b0r = new(srcR.Slice(idx)), b0i = new(srcI.Slice(idx));
-					MulTwiddle(new Vector<T>(srcR.Slice(idx + stride)), new Vector<T>(srcI.Slice(idx + stride)),
-						new Vector<T>(twR.Slice(k)), new Vector<T>(twI.Slice(k)), vConj, out Vector<T> b1r, out Vector<T> b1i);
-					MulTwiddle(new Vector<T>(srcR.Slice(idx + s2)), new Vector<T>(srcI.Slice(idx + s2)),
-						new Vector<T>(twR.Slice(m + k)), new Vector<T>(twI.Slice(m + k)), vConj, out Vector<T> b2r, out Vector<T> b2i);
-					MulTwiddle(new Vector<T>(srcR.Slice(idx + s3)), new Vector<T>(srcI.Slice(idx + s3)),
-						new Vector<T>(twR.Slice(m2 + k)), new Vector<T>(twI.Slice(m2 + k)), vConj, out Vector<T> b3r, out Vector<T> b3i);
-					MulTwiddle(new Vector<T>(srcR.Slice(idx + s4)), new Vector<T>(srcI.Slice(idx + s4)),
-						new Vector<T>(twR.Slice(m3 + k)), new Vector<T>(twI.Slice(m3 + k)), vConj, out Vector<T> b4r, out Vector<T> b4i);
-					MulTwiddle(new Vector<T>(srcR.Slice(idx + s5)), new Vector<T>(srcI.Slice(idx + s5)),
-						new Vector<T>(twR.Slice(m4 + k)), new Vector<T>(twI.Slice(m4 + k)), vConj, out Vector<T> b5r, out Vector<T> b5i);
-					MulTwiddle(new Vector<T>(srcR.Slice(idx + s6)), new Vector<T>(srcI.Slice(idx + s6)),
-						new Vector<T>(twR.Slice(m5 + k)), new Vector<T>(twI.Slice(m5 + k)), vConj, out Vector<T> b6r, out Vector<T> b6i);
+					MulComplexVec(new Vector<T>(srcR.Slice(idx + stride)), new Vector<T>(srcI.Slice(idx + stride)), w1r, w1i, out Vector<T> b1r, out Vector<T> b1i);
+					MulComplexVec(new Vector<T>(srcR.Slice(idx + s2)), new Vector<T>(srcI.Slice(idx + s2)), w2r, w2i, out Vector<T> b2r, out Vector<T> b2i);
+					MulComplexVec(new Vector<T>(srcR.Slice(idx + s3)), new Vector<T>(srcI.Slice(idx + s3)), w3r, w3i, out Vector<T> b3r, out Vector<T> b3i);
+					MulComplexVec(new Vector<T>(srcR.Slice(idx + s4)), new Vector<T>(srcI.Slice(idx + s4)), w4r, w4i, out Vector<T> b4r, out Vector<T> b4i);
+					MulComplexVec(new Vector<T>(srcR.Slice(idx + s5)), new Vector<T>(srcI.Slice(idx + s5)), w5r, w5i, out Vector<T> b5r, out Vector<T> b5i);
+					MulComplexVec(new Vector<T>(srcR.Slice(idx + s6)), new Vector<T>(srcI.Slice(idx + s6)), w6r, w6i, out Vector<T> b6r, out Vector<T> b6i);
 
 					Vector<T> t1r = b1r + b6r, t1i = b1i + b6i;
 					Vector<T> t2r = b2r + b5r, t2i = b2i + b5i;
@@ -529,7 +606,7 @@ internal static class FftButterflies
 				}
 			}
 
-			for (; k < m; k++)
+			for (; k < kEnd; k++)
 			{
 				int idx = inBase + k;
 				T b0r = srcR[idx], b0i = srcI[idx];
@@ -541,12 +618,18 @@ internal static class FftButterflies
 				T b6r = srcR[idx + s6], b6i = srcI[idx + s6];
 				if (m > 1)
 				{
-					MulTwiddleScalar(b1r, b1i, twR[k], twI[k], conjSign, out b1r, out b1i);
-					MulTwiddleScalar(b2r, b2i, twR[m + k], twI[m + k], conjSign, out b2r, out b2i);
-					MulTwiddleScalar(b3r, b3i, twR[m2 + k], twI[m2 + k], conjSign, out b3r, out b3i);
-					MulTwiddleScalar(b4r, b4i, twR[m3 + k], twI[m3 + k], conjSign, out b4r, out b4i);
-					MulTwiddleScalar(b5r, b5i, twR[m4 + k], twI[m4 + k], conjSign, out b5r, out b5i);
-					MulTwiddleScalar(b6r, b6i, twR[m5 + k], twI[m5 + k], conjSign, out b6r, out b6i);
+					T w1r = twR[k], w1i = twI[k] * conjSign;
+					SquareUnitScalar(w1r, w1i, out T w2r, out T w2i);
+					MulComplexScalar(w2r, w2i, w1r, w1i, out T w3r, out T w3i);
+					SquareUnitScalar(w2r, w2i, out T w4r, out T w4i);
+					MulComplexScalar(w4r, w4i, w1r, w1i, out T w5r, out T w5i);
+					SquareUnitScalar(w3r, w3i, out T w6r, out T w6i);
+					MulComplexScalar(b1r, b1i, w1r, w1i, out b1r, out b1i);
+					MulComplexScalar(b2r, b2i, w2r, w2i, out b2r, out b2i);
+					MulComplexScalar(b3r, b3i, w3r, w3i, out b3r, out b3i);
+					MulComplexScalar(b4r, b4i, w4r, w4i, out b4r, out b4i);
+					MulComplexScalar(b5r, b5i, w5r, w5i, out b5r, out b5i);
+					MulComplexScalar(b6r, b6i, w6r, w6i, out b6r, out b6i);
 				}
 
 				T t1r = b1r + b6r, t1i = b1i + b6i;

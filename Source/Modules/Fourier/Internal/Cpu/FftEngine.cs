@@ -8,12 +8,13 @@ using BAVCL.Modules.Validation;
 namespace BAVCL.Modules.Fourier;
 
 /// <summary>
-/// Generic CPU FFT engine supporting iterative Stockham mixed-radix {4, 2, 3, 5, 7} [16, 21],
-/// Bluestein chirp-Z for arbitrary lengths [17], packed N/2 real-to-complex FFT [19], and cache-tiled separable 2D.
+/// Generic CPU FFT engine supporting iterative Stockham mixed-radix {4, 2, 3, 5, 7} [18, 21],
+/// Mixed-radix Stockham auto-sort [18], Bluestein chirp-Z for arbitrary lengths [13], packed N/2 real-to-complex FFT [15], and cache-tiled separable 2D.
 /// </summary>
 internal sealed class FftEngine<T> where T : unmanaged, IFloatingPointIeee754<T>
 {
 	private static readonly ConcurrentDictionary<int, FftEngine<T>> Cache = new();
+	private const int Parallel1DThreshold = 131_072;
 	private const int Parallel2DThreshold = 16_384;
 	private const int TransposeTile = 16;
 
@@ -56,6 +57,9 @@ internal sealed class FftEngine<T> where T : unmanaged, IFloatingPointIeee754<T>
 	public static FftEngine<T> GetOrCreate(int length)
 	{
 		FftMath.ValidateLength(length);
+		if (length > FftMath.MaxCachedPlanLength)
+			return new FftEngine<T>(length);
+
 		if (Cache.TryGetValue(length, out FftEngine<T>? cached))
 			return cached;
 
@@ -94,7 +98,7 @@ internal sealed class FftEngine<T> where T : unmanaged, IFloatingPointIeee754<T>
 
 	/// <summary>
 	/// Real-to-complex forward FFT. For even N &gt;= 2, packs x[2k] + i*x[2k+1] into a single N/2 complex FFT
-	/// and unpacks Hermitian bins in O(N) [19].
+	/// and unpacks Hermitian bins in O(N) [15].
 	/// </summary>
 	public static void TransformRealForward(ReadOnlySpan<T> input, Span<T> dstR, Span<T> dstI)
 	{
@@ -143,13 +147,20 @@ internal sealed class FftEngine<T> where T : unmanaged, IFloatingPointIeee754<T>
 			bool parallel = total >= Parallel2DThreshold && rows >= 8 && cols >= 8;
 			TransformRowsPass(rowPlan, srcR, srcI, bufAR, bufAI, bufBR, bufBI, rows, cols, inverse, parallel);
 
-			Transpose(bufAR.AsSpan(0, total), bufBR.AsSpan(0, total), rows, cols);
-			Transpose(bufAI.AsSpan(0, total), bufBI.AsSpan(0, total), rows, cols);
-
+			TransposePass(bufAR, bufAI, bufBR, bufBI, rows, cols, parallel);
 			TransformBatched(colPlan, bufBR, bufBI, bufAR, bufAI, cols, rows, inverse, parallel);
 
-			Transpose(bufAR.AsSpan(0, total), dstR, cols, rows);
-			Transpose(bufAI.AsSpan(0, total), dstI, cols, rows);
+			if (parallel)
+			{
+				TransposePass(bufAR, bufAI, bufBR, bufBI, cols, rows, parallel: true);
+				bufBR.AsSpan(0, total).CopyTo(dstR);
+				bufBI.AsSpan(0, total).CopyTo(dstI);
+			}
+			else
+			{
+				Transpose(bufAR.AsSpan(0, total), dstR, cols, rows);
+				Transpose(bufAI.AsSpan(0, total), dstI, cols, rows);
+			}
 		}
 		finally
 		{
@@ -277,8 +288,8 @@ internal sealed class FftEngine<T> where T : unmanaged, IFloatingPointIeee754<T>
 
 			T wr = twR[k];
 			T wi = twI[k];
-			T rotR = wr * oddR - wi * oddI;
-			T rotI = wr * oddI + wi * oddR;
+			T rotR = T.FusedMultiplyAdd(wr, oddR, -(wi * oddI));
+			T rotI = T.FusedMultiplyAdd(wr, oddI, wi * oddR);
 
 			T xkR = evenR + rotR;
 			T xkI = evenI + rotI;
@@ -306,7 +317,8 @@ internal sealed class FftEngine<T> where T : unmanaged, IFloatingPointIeee754<T>
 			twI[k] = T.CreateTruncating(sin);
 		}
 		var result = (twR, twI);
-		_realUnpackTwiddles = result;
+		if (half <= FftMath.MaxCachedPlanLength)
+			_realUnpackTwiddles = result;
 		return result;
 	}
 
@@ -315,6 +327,12 @@ internal sealed class FftEngine<T> where T : unmanaged, IFloatingPointIeee754<T>
 		Span<T> dstR, Span<T> dstI,
 		bool inverse)
 	{
+		if (Length >= Parallel1DThreshold)
+		{
+			TransformMixedRadixParallel(srcR, srcI, dstR, dstI, inverse);
+			return;
+		}
+
 		FftStage<T>[] stages = _stages!;
 		T[] scratchRArr = ArrayPool<T>.Shared.Rent(Length);
 		T[] scratchIArr = ArrayPool<T>.Shared.Rent(Length);
@@ -380,6 +398,58 @@ internal sealed class FftEngine<T> where T : unmanaged, IFloatingPointIeee754<T>
 		}
 	}
 
+	private void TransformMixedRadixParallel(
+		ReadOnlySpan<T> srcR, ReadOnlySpan<T> srcI,
+		Span<T> dstR, Span<T> dstI,
+		bool inverse)
+	{
+		FftStage<T>[] stages = _stages!;
+		T[] bufAR = ArrayPool<T>.Shared.Rent(Length);
+		T[] bufAI = ArrayPool<T>.Shared.Rent(Length);
+		T[] bufBR = ArrayPool<T>.Shared.Rent(Length);
+		T[] bufBI = ArrayPool<T>.Shared.Rent(Length);
+		try
+		{
+			srcR.CopyTo(bufAR);
+			srcI.CopyTo(bufAI);
+			T[] readR = bufAR, readI = bufAI;
+			T[] writeR = bufBR, writeI = bufBI;
+			int workers = Environment.ProcessorCount;
+
+			for (int i = 0; i < stages.Length; i++)
+			{
+				FftStage<T> st = stages[i];
+				int lNext = (Length / st.Radix) / st.Groups;
+				if (lNext >= workers)
+				{
+					var jWorker = new StageJWorker(st.Radix, Length, st.Groups, lNext, workers, readR, readI, writeR, writeI, st.TwR, st.TwI, inverse);
+					Parallel.For(0, workers, jWorker.Execute);
+				}
+				else
+				{
+					var kWorker = new StageKWorker(st.Radix, Length, st.Groups, lNext, workers, readR, readI, writeR, writeI, st.TwR, st.TwI, inverse);
+					Parallel.For(0, workers, kWorker.Execute);
+				}
+
+				(readR, writeR) = (writeR, readR);
+				(readI, writeI) = (writeI, readI);
+			}
+
+			readR.AsSpan(0, Length).CopyTo(dstR);
+			readI.AsSpan(0, Length).CopyTo(dstI);
+
+			if (inverse)
+				ScaleSpan(dstR, dstI, T.One / T.CreateTruncating(Length));
+		}
+		finally
+		{
+			ArrayPool<T>.Shared.Return(bufAR, clearArray: false);
+			ArrayPool<T>.Shared.Return(bufAI, clearArray: false);
+			ArrayPool<T>.Shared.Return(bufBR, clearArray: false);
+			ArrayPool<T>.Shared.Return(bufBI, clearArray: false);
+		}
+	}
+
 	private void TransformBluestein(
 		ReadOnlySpan<T> srcR, ReadOnlySpan<T> srcI,
 		Span<T> dstR, Span<T> dstI,
@@ -420,14 +490,30 @@ internal sealed class FftEngine<T> where T : unmanaged, IFloatingPointIeee754<T>
 		Span<T> outR, Span<T> outI,
 		T conjSign, T scale)
 	{
-		for (int i = 0; i < inR.Length; i++)
+		int len = inR.Length;
+		int vecW = Vector<T>.Count;
+		Vector<T> vConj = new(conjSign);
+		Vector<T> vScale = new(scale);
+		int i = 0;
+
+		for (; i <= len - vecW; i += vecW)
+		{
+			Vector<T> xr = new(inR.Slice(i));
+			Vector<T> xi = new(inI.Slice(i));
+			Vector<T> fr = new(factorR.Slice(i));
+			Vector<T> fi = new Vector<T>(factorI.Slice(i)) * vConj;
+			(FftButterflies.FmsVec(xr, fr, xi * fi) * vScale).CopyTo(outR.Slice(i));
+			(FftButterflies.FmaVec(xr, fi, xi * fr) * vScale).CopyTo(outI.Slice(i));
+		}
+
+		for (; i < len; i++)
 		{
 			T fr = factorR[i];
 			T fi = factorI[i] * conjSign;
 			T xr = inR[i];
 			T xi = inI[i];
-			outR[i] = (xr * fr - xi * fi) * scale;
-			outI[i] = (xr * fi + xi * fr) * scale;
+			outR[i] = T.FusedMultiplyAdd(xr, fr, -(xi * fi)) * scale;
+			outI[i] = T.FusedMultiplyAdd(xr, fi, xi * fr) * scale;
 		}
 	}
 
@@ -464,14 +550,8 @@ internal sealed class FftEngine<T> where T : unmanaged, IFloatingPointIeee754<T>
 	{
 		if (parallel)
 		{
-			Parallel.For(0, count, i =>
-			{
-				int off = i * length;
-				plan.TransformSplit(
-					srcR.AsSpan(off, length), srcI.AsSpan(off, length),
-					dstR.AsSpan(off, length), dstI.AsSpan(off, length),
-					inverse);
-			});
+			var worker = new BatchTransformWorker(plan, srcR, srcI, dstR, dstI, length, inverse);
+			Parallel.For(0, count, worker.Execute);
 			return;
 		}
 
@@ -483,6 +563,22 @@ internal sealed class FftEngine<T> where T : unmanaged, IFloatingPointIeee754<T>
 				dstR.AsSpan(off, length), dstI.AsSpan(off, length),
 				inverse);
 		}
+	}
+
+	private static void TransposePass(
+		T[] srcR, T[] srcI, T[] dstR, T[] dstI, int rows, int cols, bool parallel)
+	{
+		int total = rows * cols;
+		if (parallel)
+		{
+			int tileRows = (rows + TransposeTile - 1) / TransposeTile;
+			var worker = new TransposeTileWorker(srcR, srcI, dstR, dstI, rows, cols);
+			Parallel.For(0, tileRows, worker.Execute);
+			return;
+		}
+
+		Transpose(srcR.AsSpan(0, total), dstR.AsSpan(0, total), rows, cols);
+		Transpose(srcI.AsSpan(0, total), dstI.AsSpan(0, total), rows, cols);
 	}
 
 	private static void CopyNonOverlapping(ReadOnlySpan<T> src, Span<T> dst)
@@ -523,6 +619,82 @@ internal sealed class FftEngine<T> where T : unmanaged, IFloatingPointIeee754<T>
 						dst[c * rows + r] = src[srcRow + c];
 				}
 			}
+		}
+	}
+
+	private sealed class BatchTransformWorker(
+		FftEngine<T> plan, T[] srcR, T[] srcI, T[] dstR, T[] dstI, int length, bool inverse)
+	{
+		public void Execute(int index)
+		{
+			int off = index * length;
+			plan.TransformSplit(
+				srcR.AsSpan(off, length), srcI.AsSpan(off, length),
+				dstR.AsSpan(off, length), dstI.AsSpan(off, length),
+				inverse);
+		}
+	}
+
+	private sealed class TransposeTileWorker(
+		T[] srcR, T[] srcI, T[] dstR, T[] dstI, int rows, int cols)
+	{
+		public void Execute(int tileRow)
+		{
+			int rt = tileRow * TransposeTile;
+			int rLim = Math.Min(rt + TransposeTile, rows);
+			for (int ct = 0; ct < cols; ct += TransposeTile)
+			{
+				int cLim = Math.Min(ct + TransposeTile, cols);
+				for (int r = rt; r < rLim; r++)
+				{
+					int srcRow = r * cols;
+					for (int c = ct; c < cLim; c++)
+					{
+						int dstIdx = c * rows + r;
+						int srcIdx = srcRow + c;
+						dstR[dstIdx] = srcR[srcIdx];
+						dstI[dstIdx] = srcI[srcIdx];
+					}
+				}
+			}
+		}
+	}
+
+	private sealed class StageJWorker(
+		int radix, int n, int m, int lNext, int workers,
+		T[] readR, T[] readI, T[] writeR, T[] writeI, T[] twR, T[] twI, bool inverse)
+	{
+		public void Execute(int workerId)
+		{
+			int jStart = (int)((long)lNext * workerId / workers);
+			int jEnd = (int)((long)lNext * (workerId + 1) / workers);
+			if (jStart >= jEnd)
+				return;
+			FftButterflies.ApplyStageRange(
+				radix, n, m, jStart, jEnd, 0, m,
+				readR.AsSpan(0, n), readI.AsSpan(0, n),
+				writeR.AsSpan(0, n), writeI.AsSpan(0, n),
+				twR, twI, inverse);
+		}
+	}
+
+	private sealed class StageKWorker(
+		int radix, int n, int m, int lNext, int workers,
+		T[] readR, T[] readI, T[] writeR, T[] writeI, T[] twR, T[] twI, bool inverse)
+	{
+		public void Execute(int workerId)
+		{
+			int vecW = Vector<T>.Count;
+			int blocks = (m + vecW - 1) / vecW;
+			int kStart = Math.Min(m, (int)((long)blocks * workerId / workers) * vecW);
+			int kEnd = Math.Min(m, (int)((long)blocks * (workerId + 1) / workers) * vecW);
+			if (kStart >= kEnd)
+				return;
+			FftButterflies.ApplyStageRange(
+				radix, n, m, 0, lNext, kStart, kEnd,
+				readR.AsSpan(0, n), readI.AsSpan(0, n),
+				writeR.AsSpan(0, n), writeI.AsSpan(0, n),
+				twR, twI, inverse);
 		}
 	}
 }

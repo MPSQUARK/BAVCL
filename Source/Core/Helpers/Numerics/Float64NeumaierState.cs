@@ -4,7 +4,7 @@ using SimdVector = System.Numerics.Vector;
 
 namespace BAVCL.Core.Helpers.Numerics;
 
-/// <summary>Scalar float64 Neumaier accumulator. See citations.md [9].</summary>
+/// <summary>Scalar float64 Neumaier accumulator. See citations.md [5].</summary>
 internal struct Float64NeumaierState
 {
 	public double Sum;

@@ -4,7 +4,7 @@ using SimdVector = System.Numerics.Vector;
 
 namespace BAVCL.Core.Helpers.Numerics;
 
-/// <summary>Production float32 sum/dot via widened SIMD Neumaier accumulation in float64. See citations.md [9].</summary>
+/// <summary>Production float32 sum/dot via widened SIMD Neumaier accumulation in float64. See citations.md [5].</summary>
 internal static class NeumaierAccum
 {
 	internal static float Sum(ReadOnlySpan<float> data)
