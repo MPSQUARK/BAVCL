@@ -14,4 +14,6 @@ public static class KernelWorkloads
 	public static KernelDomain[] Statistics => [KernelDomain.Statistics];
 
 	public static KernelDomain[] Generators => [KernelDomain.Generators];
+
+	public static KernelDomain[] Fourier => [KernelDomain.Fourier];
 }

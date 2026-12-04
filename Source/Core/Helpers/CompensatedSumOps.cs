@@ -3,7 +3,7 @@ using BAVCL.Core.Helpers.Numerics;
 
 namespace BAVCL.Core.Helpers;
 
-/// <summary>CPU compensated summation entry points. See citations.md [9].</summary>
+/// <summary>CPU compensated summation entry points. See citations.md [5].</summary>
 internal static class CompensatedSumOps
 {
 	/// <inheritdoc cref="NeumaierAccum.Sum"/>

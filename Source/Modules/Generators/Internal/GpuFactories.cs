@@ -224,7 +224,7 @@ internal static class GpuFactoriesCore
 
 	/// <summary>
 	/// Creates the ILGPU RNG for one factory call. ILGPU's XorShift128Plus is Vigna's xorshift128+
-	/// (see citations.md [15]), itself a scrambled form of Marsaglia's xorshift (citations.md [14]).
+	/// (see citations.md [11]), itself a scrambled form of Marsaglia's xorshift (citations.md [10]).
 	/// Callers keep it alive until the stream has synchronised and then dispose it.
 	/// </summary>
 	static RNG<XorShift128Plus> CreateRng(GPU gpu, int? seed) =>

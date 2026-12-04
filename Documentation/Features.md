@@ -11,6 +11,7 @@ using BAVCL.Modules.Arithmetic;
 using BAVCL.Modules.Structural;
 using BAVCL.Modules.Scan;
 using BAVCL.Modules.Sorting;
+using BAVCL.Modules.Fourier;
 
 Vector v = new([3f, 1f, 2f]);
 v.SortAscIP();
@@ -87,10 +88,10 @@ These names are **GPU-only** by design — no `X` suffix:
   `RandomNormal` / `RandomNormalX` produce Gaussian values with the given mean and standard deviation.
   The GPU variants use ILGPU's `RNG<XorShift128Plus>` `FillUniform`. `RandomX` needs no further
   kernel; `RandomUniformX` maps the samples onto the requested bounds with one scale kernel;
-  `RandomNormalX` applies the inverse normal CDF (Acklam approximation, citations.md [12]; about 1.15e-9 relative error
+  `RandomNormalX` applies the inverse normal CDF (Acklam approximation, citations.md [8]; about 1.15e-9 relative error
   in double precision, with `float32` rounding on top) in one kernel. The uniform input is
   clamped to `[2^-24, 1 - 2^-24]`, which truncates the tails at roughly ±5.3 standard deviations. The CPU
-  `RandomNormal` uses Box-Muller (citations.md [13]). The RNG is created per call, so the same seed reproduces the same
+  `RandomNormal` uses Box-Muller (citations.md [9]). The RNG is created per call, so the same seed reproduces the same
   values on the same device; the GPU stream layout depends on the device's parallel warp count. Random results are always below `high`; a range only a few ulps wide necessarily
   collapses onto `low`.
 - **Zero-length requests are rejected:** every factory throws when asked for a length of zero, and `Arange`
@@ -129,6 +130,24 @@ Per `Vector` and `VectorInt`:
 
 - **1D:** global sort; **2D:** per-row sort when `Columns > 1`
 - Requires **Sorting** kernel domain loaded on the target `GPU`
+
+### Fourier (`BAVCL.Modules.Fourier`)
+
+| Type | CPU allocating | CPU in-place | GPU allocating | GPU in-place |
+|------|----------------|--------------|----------------|--------------|
+| `Vector` / `VectorInt` | `Fft` → `FftResult`, `FftComplex` → `VectorComplex64` | — | `FftX`, `FftComplexX` | — |
+| `FftResult` | `Ifft` → `Vector`, `Magnitude`, `Phase`, `Complex` | — | `IfftX`, `ComplexX` | — |
+| `VectorComplex64` | `Fft` / `Ifft`, `IfftReal` → `Vector`, `Split` → `FftResult` | `FftIP` / `IfftIP` | `FftX` / `IfftX`, `IfftRealX`, `SplitX` | `FftXIP` / `IfftXIP` |
+
+```csharp
+Vector recovered = signal.FftComplexX().MultiplyX(kernel).IfftRealX();
+Vector magnitude = signal.Fft().Magnitude();
+```
+
+- **Conversions:** `FftResult.Complex()` / `ComplexX()` and `VectorComplex64.Split()` / `SplitX()`. `CopyTo` / `CopyToX` write into a pre-allocated target and allocate nothing.
+- **Dimensions:** `Columns == 0` or `1` runs a 1D transform; `Columns > 1` runs a separable row/column 2D transform on both CPU and GPU (tiled transpose)
+- **Algorithms & normalization:** O(N log N) iterative Stockham mixed-radix `{4, 2, 3, 5, 7}` + shared-memory power-of-two GPU block FFT + Bluestein chirp-Z for arbitrary lengths; unscaled forward, `1/N` inverse (`1/(rows * cols)` in 2D)
+- **Kernel domains:** Requires `KernelDomain.Fourier` loaded for `float`, `int`, or `Complex` (loading `int` automatically loads its `float` dependency); lengths must be positive and 2D inputs rectangular
 
 ### Geometric (`BAVCL.Modules.Geometric`)
 

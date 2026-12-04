@@ -2,7 +2,7 @@ using System;
 
 namespace BAVCL.Core.Helpers.Numerics;
 
-/// <summary>Welford / Chan–Golub–LeVeque variance state (count, mean, M2). See citations.md [2].</summary>
+/// <summary>Welford / Chan–Golub–LeVeque variance state (count, mean, M2). See citations.md [1], [7].</summary>
 internal struct VarianceMoments
 {
 	public int Count;

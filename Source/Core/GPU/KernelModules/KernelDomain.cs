@@ -12,4 +12,5 @@ public enum KernelDomain
 	Sorting,
 	Experimental,
 	Generators,
+	Fourier,
 }

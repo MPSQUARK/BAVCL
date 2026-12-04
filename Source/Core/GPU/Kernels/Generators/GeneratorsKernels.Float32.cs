@@ -59,7 +59,7 @@ public partial class GPU
 	}
 
 	/// <summary>
-	/// Standard normal quantile for p in (0, 1), using Acklam's rational approximation (see citations.md [12]).
+	/// Standard normal quantile for p in (0, 1), using Acklam's rational approximation (see citations.md [8]).
 	/// The relative error is about 1.2e-9 in double precision, and single precision rounding dominates here.
 	/// </summary>
 	static float StandardNormalQuantile(float p)

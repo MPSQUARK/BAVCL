@@ -46,6 +46,13 @@ public static class KernelModuleLoader
 			gpu.LoadMaskComplex64Kernels();
 		},
 		[((int)KernelDomain.Sorting, typeof(Complex))] = static gpu => gpu.LoadSortComplexKernels(),
+		[((int)KernelDomain.Fourier, typeof(float))] = static gpu => gpu.LoadFourierFloat32Kernels(),
+		[((int)KernelDomain.Fourier, typeof(int))] = static gpu =>
+		{
+			gpu.LoadModuleOnce(KernelDomain.Fourier, typeof(float), Resolve(KernelDomain.Fourier, typeof(float)));
+			gpu.LoadFourierInt32Kernels();
+		},
+		[((int)KernelDomain.Fourier, typeof(Complex))] = static gpu => gpu.LoadFourierComplex64Kernels(),
 	};
 
 	/// <summary>

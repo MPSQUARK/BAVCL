@@ -193,7 +193,7 @@ internal static class FactoriesCore
 	}
 
 	/// <summary>
-	/// Box-Muller transform (see citations.md [13]). Each pair of uniform draws yields two normal samples.
+	/// Box-Muller transform (see citations.md [9]). Each pair of uniform draws yields two normal samples.
 	/// For odd lengths the second sample of the final pair is discarded.
 	/// </summary>
 	static float[] GenerateNormal(int length, float mean, float stdDev, int? seed)

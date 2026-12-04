@@ -30,7 +30,7 @@ public partial class GPU
 		varReduceFloatGrouped
 		= (_, _, _, _, _) => throw new KernelNotCompiledException(nameof(varReduceFloatGrouped), KernelDomain.Statistics);
 
-	// Neumaier EC; see citations.md [9].
+	// Neumaier EC; see citations.md [5].
 	static void NeumaierAdd(ref double sum, ref double compensation, float input)
 	{
 		double value = input;
@@ -42,7 +42,7 @@ public partial class GPU
 		sum = t;
 	}
 
-	// Welford update; see citations.md [11].
+	// Welford update; see citations.md [7].
 	static void UpdateVarianceAccum(ref int count, ref float mean, ref float m2, float value)
 	{
 		count++;
@@ -51,7 +51,7 @@ public partial class GPU
 		m2 += delta * (value - mean);
 	}
 
-	// CGL parallel merge; see citations.md [2].
+	// CGL parallel merge; see citations.md [1].
 	static void MergeVarianceAccum(ref int countA, ref float meanA, ref float m2A, int countB, float meanB, float m2B)
 	{
 		if (countB == 0)

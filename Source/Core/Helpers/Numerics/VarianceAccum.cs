@@ -7,7 +7,7 @@ namespace BAVCL.Core.Helpers.Numerics;
 /// <summary>
 /// CPU variance accumulation (Welford + SIMD blocks + Chan merge).
 /// GPU grouped variance kernels emit per-block (count, mean, M2) triplets; host merges via <see cref="VarianceMoments.MergeGroupedPartials"/>.
-/// See citations.md [2], [11].
+/// See citations.md [1], [7].
 /// </summary>
 internal static class VarianceAccum
 {
